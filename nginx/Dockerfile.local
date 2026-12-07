@@ -1,0 +1,11 @@
+FROM nginx:1.31.1
+
+RUN apt-get update && apt-get install -y --no-install-recommends bash openssl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --chmod=755 ssl-install.sh /docker-entrypoint.d/
+COPY templates /etc/nginx/templates
+COPY nginx.conf mime.types /etc/nginx/
+COPY conf.d/ /etc/nginx/conf.d/
+COPY nginx_error_pages/ /usr/share/nginx/nginx_error_pages/
+COPY local-http.conf /etc/nginx/standalone/local-http.conf

@@ -1,0 +1,25 @@
+FROM couchdb:3.5.3 AS base_couchdb_build
+
+COPY --chown=couchdb:couchdb 10-docker-default.ini /opt/couchdb/etc/default.d/
+COPY --chown=couchdb:couchdb vm.args /opt/couchdb/etc/
+
+COPY docker-entrypoint.sh /usr/local/bin
+ENTRYPOINT ["tini", "--", "/docker-entrypoint.sh"]
+
+COPY set-up-cluster.sh /opt/couchdb/etc/set-up-cluster.sh
+
+# The base image already contains CouchDB. Only the Debian repository is needed for jq.
+RUN rm -f /etc/apt/sources.list.d/couchdb.list \
+    && apt-get update && apt-get install -y --no-install-recommends jq \
+    && rm -rf /var/lib/apt/lists/*
+
+VOLUME /opt/couchdb/data
+
+# 5984: Main CouchDB endpoint
+# 4369: Erlang portmap daemon (epmd)
+# 9100: CouchDB cluster communication port
+EXPOSE 5984 4369 9100
+CMD ["/opt/couchdb/bin/couchdb"]
+
+# Final
+FROM base_couchdb_build AS cht-couchdb

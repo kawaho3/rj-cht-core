@@ -18,6 +18,7 @@ const vm = require('vm');
 const logger = require('@medic/logger');
 
 const secureSettings = require('@medic/settings');
+const whatsappCloud = require('./whatsapp-cloud');
 
 const OUTBOUND_REQ_TIMEOUT = 10 * 1000;
 
@@ -170,6 +171,27 @@ const handleHeaderAuth = async (authConf, sendOptions) => {
   throw new OutboundError(errorMessage);
 };
 
+const handleBearerAuth = async (authConf, sendOptions) => {
+  const tokenKey = authConf.token_key ?? authConf.value_key;
+  if (typeof tokenKey !== 'string' || !tokenKey.trim()) {
+    throw new OutboundError('auth.type \'bearer\' requires token_key or value_key');
+  }
+  let token;
+  try {
+    token = await fetchPassword(tokenKey);
+  } catch (err) {
+    if (err instanceof OutboundError) {
+      throw err;
+    }
+    throw new OutboundError('Unable to load outbound bearer credentials');
+  }
+  if (typeof token !== 'string' || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)) {
+    throw new OutboundError('Outbound bearer credentials must contain a valid token');
+  }
+  sendOptions.headers = sendOptions.headers || {};
+  sendOptions.headers.authorization = `Bearer ${token}`;
+};
+
 const handleMusoSihAuth = async (authConf, config, sendOptions) => {
   const password = await fetchPassword(authConf.password_key);
   const authOptions = {
@@ -195,15 +217,15 @@ const handleMusoSihAuth = async (authConf, config, sendOptions) => {
 
 // Validates the auth configuration and throws an error if misconfigured
 const validateAuthConfig = (authConf) => {
-  if (!authConf.type) {
+  if (typeof authConf.type !== 'string' || !authConf.type) {
     throw new OutboundError('No auth.type, either declare the type or omit the auth property');
   }
 
   const authType = authConf.type.toLowerCase();
-  const validTypes = ['basic', 'header', 'muso-sih'];
+  const validTypes = ['basic', 'header', 'bearer', 'muso-sih'];
 
   if (!validTypes.includes(authType)) {
-    throw new OutboundError(`Invalid auth type '${authConf.type}'. Supported: basic, header, muso-sih`);
+    throw new OutboundError(`Invalid auth type '${authConf.type}'. Supported: basic, header, bearer, muso-sih`);
   }
 
   return authType;
@@ -222,22 +244,73 @@ const handleAuth = async (config, sendOptions) => {
     await handleBasicAuth(authConf, sendOptions);
   } else if (authType === 'header') {
     await handleHeaderAuth(authConf, sendOptions);
+  } else if (authType === 'bearer') {
+    await handleBearerAuth(authConf, sendOptions);
   } else if (authType === 'muso-sih') {
     await handleMusoSihAuth(authConf, config, sendOptions);
   }
 };
 
+const resolveDestinationUrl = destination => {
+  if (whatsappCloud.isWhatsAppDestination(destination)) {
+    try {
+      return whatsappCloud.buildWhatsAppUrl(destination);
+    } catch (err) {
+      throw new OutboundError(err.message);
+    }
+  }
+  return urlJoin(destination.base_url, destination.path);
+};
+
+const preparePayloadForDestination = (payload, config) => {
+  if (whatsappCloud.isWhatsAppDestination(config.destination)) {
+    try {
+      return whatsappCloud.buildWhatsAppPayload(payload, config.destination);
+    } catch (err) {
+      throw new OutboundError(err.message);
+    }
+  }
+  return payload;
+};
+
+const sendWhatsAppPayload = async (sendOptions) => {
+  let response;
+  try {
+    response = await request.post({ ...sendOptions, redirect: 'error', simple: false });
+  } catch {
+    // Transport errors may contain the request or provider response. Sentinel logs rejected sends.
+    throw new OutboundError('WhatsApp Cloud request failed before a valid response was received');
+  }
+  if (!response.ok) {
+    throw new OutboundError(`WhatsApp Cloud returned HTTP ${response.status}`);
+  }
+  const messageId = response.body?.messages?.[0]?.id;
+  if (typeof messageId !== 'string' || !messageId) {
+    throw new OutboundError('WhatsApp Cloud response did not contain a message ID');
+  }
+};
+
 // Attempts to send a given payload using a given push config
 const sendPayload = async (payload, config) => {
+  const isWhatsApp = whatsappCloud.isWhatsAppDestination(config.destination);
   const sendOptions = {
-    url: urlJoin(config.destination.base_url, config.destination.path),
+    url: resolveDestinationUrl(config.destination),
     body: payload,
     timeout: OUTBOUND_REQ_TIMEOUT,
   };
 
+  if (isWhatsApp && (!config.destination.auth || validateAuthConfig(config.destination.auth) !== 'bearer')) {
+    throw new OutboundError('WhatsApp Cloud requires bearer authentication');
+  }
+
   await handleConfiguredHeaders(config, sendOptions);
   handleConfiguredProxy(config, sendOptions);
   await handleAuth(config, sendOptions);
+
+  if (isWhatsApp) {
+    sendOptions.headers['content-type'] = 'application/json';
+    return sendWhatsAppPayload(sendOptions);
+  }
 
   if (logger.isDebugEnabled()) {
     logger.debug('About to send outbound request');
@@ -245,6 +318,9 @@ const sendPayload = async (payload, config) => {
     if (clone.auth && clone.auth.password) {
       // mask password before logging
       clone.auth.password = '*****';
+    }
+    if (/^Bearer\s/i.test(clone.headers?.authorization)) {
+      clone.headers.authorization = 'Bearer *****';
     }
     logger.debug(JSON.stringify(clone, null, 2));
   }
@@ -355,7 +431,7 @@ module.exports = {
    * @param      {Object}  config      a single outbound configuration
    * @param      {string}  configName  key used for this config in our app-settings (for logging)
    * @param      {Object}  record      the couchdb record (ie report) to use
-   * @param      {string}  recordInfo  the couchdb record's info doc
+   * @param      {Object}  recordInfo  the couchdb record's info doc
    * @return     {Promise} a promise which can:
    *      - resolve with true: outbound was successful and sent
    *      - resolve with false: outbound didn't error, but wasn't sent out (because it's a duplicate of prior send)
@@ -363,7 +439,8 @@ module.exports = {
    */
   send: async (config, configName, record, recordInfo) => {
     try {
-      const payload = await mapDocumentToPayload(record, config, configName);
+      const mappedPayload = await mapDocumentToPayload(record, config, configName);
+      const payload = preparePayloadForDestination(mappedPayload, config);
 
       if (alreadySent(payload, configName, recordInfo)) {
         logger.info(`Not pushing ${record._id} to ${configName} as payload is identical to previous push`);

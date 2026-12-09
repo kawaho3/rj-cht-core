@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Inject, Input, Output } from '@angular/core';
+import { Component, EventEmitter, Inject, Input, Output, ViewChild } from '@angular/core';
 import { EnketoForm, EnketoFormContext, EnketoService, ExternalInstance } from '@mm-services/enketo.service';
 import * as medicXpathExtensions from '../../../src/js/enketo/medic-xpath-extensions';
 import moment from 'moment';
@@ -11,14 +11,16 @@ import { CHTDatasourceService } from '@mm-services/cht-datasource.service';
 import { CHTDatasourceService as CHTDatasourceServiceStub } from './stubs/cht-datasource.service';
 import { CONTACT_TYPES } from '@medic/constants';
 import { FormConfig, FormType } from '@mm-services/form/form-config';
+import { VoiceEntryDirective } from './voice-entry.directive';
 
 const DEFAULT_FORM_ID = 'cht-form-id';
 
 @Component({
   selector: 'cht-form',
   templateUrl: './app.component.html',
+  styleUrl: './app.component.less',
   standalone: true,
-  imports: [NgIf, TranslatePipe, MobileTooltipDirective],
+  imports: [NgIf, TranslatePipe, MobileTooltipDirective, VoiceEntryDirective],
 })
 export class AppComponent {
   private readonly DEFAULT_USER = { contact_id: 'default_user', language: 'en' } as const;
@@ -38,6 +40,9 @@ export class AppComponent {
   private enketoForm?: EnketoForm;
   private currentRender?: Promise<void>;
   private reRenderForm = false;
+
+  @ViewChild(VoiceEntryDirective, { static: true }) private voice!: VoiceEntryDirective;
+  @Input() voiceLanguage?: string;
 
   @Output() onRender: EventEmitter<void> = new EventEmitter();
   @Output() onCancel: EventEmitter<void> = new EventEmitter();
@@ -142,6 +147,7 @@ export class AppComponent {
   }
 
   async submitForm(): Promise<void> {
+    this.voice.reset();
     this.formContext.status.saving = true;
 
     try {
@@ -220,6 +226,7 @@ export class AppComponent {
 
   private unloadForm() {
     if (this.enketoForm) {
+      this.voice.reset();
       this.enketoService.unload(this.enketoForm.form);
       this.enketoForm = undefined;
       $(`${this.formContext.selector} .container.pages`).empty();

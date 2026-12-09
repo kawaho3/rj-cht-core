@@ -818,4 +818,261 @@ describe('AppComponent', () => {
     });
     expect(enketoService.renderForm.args[1][1]).to.deep.equal(USER);
   }));
+
+  describe('opt-in voice entry', () => {
+    let session;
+    let component;
+    let pages;
+    let field;
+    const find = selector => fixture.nativeElement.querySelector(selector);
+    const click = selector => {
+      find('.voice-entry ' + selector).click();
+      fixture.detectChanges();
+    };
+    const setApi = (name, value) => {
+      if (name in window) {
+        sinon.stub(window as any, name).value(value);
+      } else {
+        sinon.define(window, name, value);
+      }
+    };
+    const recognize = (transcript, isFinal = true, recognizer = session) => {
+      recognizer.onresult({ results: [{ isFinal, 0: { transcript } }] });
+      fixture.detectChanges();
+    };
+    const setup = (language, api = 'SpeechRecognition') => {
+      const Recognition = sinon.stub().callsFake(() => {
+        session = { start: sinon.stub(), abort: sinon.stub() };
+        return session;
+      });
+      setApi('SpeechRecognition', api === 'SpeechRecognition' ? Recognition : undefined);
+      setApi('webkitSpeechRecognition', api === 'webkitSpeechRecognition' ? Recognition : undefined);
+      component = getComponent();
+      component.voiceLanguage = language;
+      fixture.detectChanges();
+      pages = find('.pages');
+      pages.innerHTML = `
+        <label class="question"><span class="question-label active">Name</span>
+          <input type="text" name="/name" data-type-xml="string" value="Typed">
+        </label>
+        <label class="question"><textarea name="/notes" data-type-xml="string"></textarea></label>
+        <label class="question"><input type="number" name="/count" data-type-xml="int"></label>
+        <label class="question"><input type="number" name="/size" data-type-xml="decimal"></label>
+      `;
+      field = find('[name="/name"]');
+      field.focus();
+      fixture.detectChanges();
+      return Recognition;
+    };
+
+    [
+      { language: undefined, api: 'SpeechRecognition' },
+      { language: 'unsupported', api: 'SpeechRecognition' },
+      { language: 'en-IN', api: 'unavailable' }
+    ].forEach(({ language, api }) => {
+      it(`keeps manual entry with language ${language} and ${api}`, () => {
+        const Recognition = setup(language, api);
+        expect(find('.voice-entry')).to.be.null;
+        field.value = 'Manual edit';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        expect(field.value).to.equal('Manual edit');
+        expect(Recognition.called).to.be.false;
+      });
+    });
+
+    it('recognizes an already focused question on opt-in and after Enketo flips pages', () => {
+      const Recognition = setup(undefined);
+      component.voiceLanguage = 'en-IN';
+      fixture.detectChanges();
+      expect(find('.voice-entry strong').textContent).to.equal('Name');
+      find('textarea').focus();
+      pages.dispatchEvent(new Event('pageflip'));
+      fixture.detectChanges();
+      expect(find('.voice-entry strong').textContent).to.equal('/notes');
+      expect(Recognition.called).to.be.false;
+    });
+
+    it('previews English as plain text and updates Enketo only after confirmation', () => {
+      const Recognition = setup('en-IN');
+      expect(Recognition.called).to.be.false;
+      expect(find('.voice-entry strong').textContent).to.equal('Name');
+      const events: string[] = [];
+      pages.addEventListener('input', () => events.push('input'));
+      pages.addEventListener('change', () => events.push('change'));
+      click('.dictate');
+      expect(session.start.calledOnce).to.be.true;
+      expect(session.lang).to.equal('en-IN');
+      recognize('interim', false);
+      expect(find('.voice-entry output')).to.be.null;
+      recognize('  <b>Asha</b>  ');
+      session.onend();
+      fixture.detectChanges();
+      expect(find('.voice-entry output').textContent).to.equal('<b>Asha</b>');
+      expect(find('.voice-entry output b')).to.be.null;
+      expect(field.value).to.equal('Typed');
+      expect(events).to.be.empty;
+      click('.apply');
+      expect(field.value).to.equal('<b>Asha</b>');
+      expect(events).to.deep.equal(['input', 'change']);
+      expect(find('.voice-entry')).to.be.null;
+    });
+
+    it('supports Hindi textareas with the prefixed recognizer and switching languages', () => {
+      setup('hi-IN', 'webkitSpeechRecognition');
+      const notes = find('textarea');
+      notes.focus();
+      fixture.detectChanges();
+      expect(find('.voice-entry strong').textContent).to.equal('/notes');
+      expect(find('.voice-entry select').value).to.equal('hi-IN');
+      click('.dictate');
+      expect(session.lang).to.equal('hi-IN');
+      recognize('कल सुबह');
+      expect(notes.value).to.equal('');
+      expect(find('.voice-entry output').textContent).to.equal('कल सुबह');
+      click('.apply');
+      expect(notes.value).to.equal('कल सुबह');
+
+      field.focus();
+      fixture.detectChanges();
+      const select = find('.voice-entry select');
+      select.value = 'en-IN';
+      select.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      click('.dictate');
+      expect(session.lang).to.equal('en-IN');
+      recognize('Cancel me');
+      click('.discard');
+      expect(field.value).to.equal('Typed');
+    });
+
+    [
+      { type: 'int', rejected: '1.2', spoken: '१२', value: '12' },
+      { type: 'decimal', rejected: '12 kg', spoken: '३.५', value: '3.5' }
+    ].forEach(({ type, rejected, spoken, value }) => {
+      it(`requires unambiguous ${type} values and previews normalized digits`, () => {
+        setup('hi-IN');
+        const number = find(`[data-type-xml="${type}"]`);
+        number.focus();
+        fixture.detectChanges();
+        click('.dictate');
+        recognize(rejected);
+        expect(find('.voice-entry .apply')).to.be.null;
+        expect(number.value).to.equal('');
+        click('.dictate');
+        recognize(spoken);
+        expect(find('.voice-entry output').textContent).to.equal(value);
+        expect(number.value).to.equal('');
+        click('.apply');
+        expect(number.value).to.equal(value);
+      });
+    });
+
+    it('recovers from microphone errors, empty results, and overlong transcripts', () => {
+      const Recognition = setup('en-IN');
+      Recognition.onFirstCall().throws(new Error('Unavailable'));
+      click('.dictate');
+      expect(find('.voice-entry [role=status]').textContent).to.include('Try again');
+      click('.dictate');
+      session.onerror();
+      fixture.detectChanges();
+      click('.dictate');
+      session.onresult({ results: [] });
+      session.onend();
+      fixture.detectChanges();
+      field.maxLength = 5;
+      click('.dictate');
+      recognize('too long');
+      expect(find('.voice-entry .apply')).to.be.null;
+      expect(field.value).to.equal('Typed');
+      click('.dictate');
+      recognize('Short');
+      click('.apply');
+      expect(field.value).to.equal('Short');
+    });
+
+    it('ignores late callbacks and protects manual edits while listening or reviewing', () => {
+      setup('en-IN');
+      click('.dictate');
+      const old = session;
+      click('.discard');
+      expect(old.abort.calledOnce).to.be.true;
+      click('.dictate');
+      recognize('Too late', true, old);
+      old.onend();
+      fixture.detectChanges();
+      expect(find('.voice-entry .apply')).to.be.null;
+      field.value = 'Manual';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      fixture.detectChanges();
+      expect(session.abort.calledOnce).to.be.true;
+      click('.dictate');
+      recognize('Replacement');
+      field.value = 'Updated by a calculation';
+      click('.apply');
+      expect(field.value).to.equal('Updated by a calculation');
+    });
+
+    it('ignores unsupported controls and rechecks eligibility before starting and applying', () => {
+      const Recognition = setup('en-IN');
+      field.readOnly = true;
+      click('.dictate');
+      expect(Recognition.called).to.be.false;
+      for (const attr of ['readonly', 'disabled', 'type="password"', 'class="ignore"', 'hidden']) {
+        const label = document.createElement('label');
+        label.className = 'question';
+        label.innerHTML = `<input ${attr} type="text" name="/skip" data-type-xml="string">`;
+        pages.appendChild(label);
+        label.firstChild!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        fixture.detectChanges();
+        expect(find('.voice-entry'), attr).to.be.null;
+      }
+      const notes = find('textarea');
+      notes.focus();
+      fixture.detectChanges();
+      click('.dictate');
+      recognize('Stale answer');
+      notes.remove();
+      click('.apply');
+      expect(notes.value).to.equal('');
+    });
+
+    it('stops listening on field changes, page navigation, opt-out and destruction', () => {
+      setup('en-IN');
+      click('.dictate');
+      find('textarea').focus();
+      fixture.detectChanges();
+      expect(session.abort.calledOnce).to.be.true;
+      click('.dictate');
+      find('textarea').blur();
+      pages.dispatchEvent(new Event('pageflip'));
+      fixture.detectChanges();
+      expect(session.abort.calledOnce).to.be.true;
+      expect(find('.voice-entry')).to.be.null;
+      field.focus();
+      fixture.detectChanges();
+      click('.dictate');
+      component.voiceLanguage = undefined;
+      fixture.detectChanges();
+      expect(session.abort.calledOnce).to.be.true;
+      expect(find('.voice-entry')).to.be.null;
+      component.voiceLanguage = 'hi-IN';
+      fixture.detectChanges();
+      find('textarea').focus();
+      fixture.detectChanges();
+      click('.dictate');
+      fixture.destroy();
+      expect(session.abort.calledOnce).to.be.true;
+    });
+
+    it('clears the pending answer on submit', async () => {
+      setup('en-IN');
+      click('.dictate');
+      recognize('Unconfirmed');
+      enketoService.saveReport.resolves([]);
+      await component.submitForm();
+      fixture.detectChanges();
+      expect(find('.voice-entry')).to.be.null;
+      expect(field.value).to.equal('Typed');
+    });
+  });
 });

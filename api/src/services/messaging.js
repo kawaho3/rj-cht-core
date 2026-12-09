@@ -8,6 +8,7 @@ const rapidPro = require('./rapidpro');
 const nepalDoITSMS = require('./nepal-doit-sms');
 const records = require('../services/records');
 const environment = require('@medic/environment');
+const { PREFIXES } = require('@medic/constants');
 
 // Check DB for messages every minute
 // when e2e testing, check every second
@@ -127,6 +128,48 @@ const getPendingMessages = doc => {
   }, []);
 };
 
+const isFollowupRecall = id => id?.startsWith(PREFIXES.FOLLOWUP_RECALL);
+
+const getSendableMessages = async doc => {
+  const pending = getPendingMessages(doc);
+  if (!pending.length || !isFollowupRecall(doc._id)) {
+    return pending;
+  }
+
+  try {
+    if (await config.getTransitionsLib().followupRecall.canDeliver(doc)) {
+      return pending;
+    }
+    // Clear the queue entry so closed or expired recalls do not occupy the gateway's batch.
+    for (const task of doc.tasks || []) {
+      if (task.state === 'pending' || task.state === 'forwarded-to-gateway') {
+        taskUtils.setTaskState(task, 'cleared', 'Follow-up recall is no longer eligible', task.gateway_ref);
+      }
+    }
+    await db.medic.put(doc);
+  } catch (err) {
+    if (err.status !== 409) {
+      logger.error('Failed to check a follow-up recall before delivery: %o', err);
+    }
+  }
+  return [];
+};
+
+const getOutgoingValue = async row => {
+  if (!isFollowupRecall(row.id)) {
+    return row.value;
+  }
+  try {
+    const doc = await db.medic.get(row.id);
+    const sendable = await getSendableMessages(doc);
+    return sendable.find(message => message.id === row.value.id);
+  } catch (err) {
+    if (err.status !== 404) {
+      logger.error('Failed to load a queued follow-up recall: %o', err);
+    }
+  }
+};
+
 const sendMessages = (service, messages) => {
   if (!messages.length) {
     return;
@@ -216,9 +259,9 @@ module.exports = {
     if (!service) {
       return Promise.resolve();
     }
-    return db.medic.get(docId).then(doc => {
-      return sendMessages(service, getPendingMessages(doc));
-    });
+    return db.medic.get(docId)
+      .then(getSendableMessages)
+      .then(messages => sendMessages(service, messages));
   },
 
   /**
@@ -254,14 +297,15 @@ module.exports = {
       endkey: [ 'pending-or-forwarded', '\ufff0' ],
     };
     return db.medic.query('medic/messages_by_state', viewOptions)
-      .then(response => response.rows.map(row => {
-        if (row.value.to) {
-          const normalized = phoneNumber.normalize(config.get(), row.value.to);
+      .then(response => Promise.all(response.rows.map(getOutgoingValue)))
+      .then(values => values.filter(Boolean).map(value => {
+        if (value.to) {
+          const normalized = phoneNumber.normalize(config.get(), value.to);
           if (normalized) {
-            row.value.to = normalized;
+            value.to = normalized;
           }
         }
-        return row.value;
+        return value;
       }));
   },
   /*

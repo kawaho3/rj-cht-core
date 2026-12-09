@@ -83,6 +83,30 @@ unset cht_user cht_password
 
 Stop the stack with `docker compose -f docker-compose.local.yml down`. Add `--volumes` to discard the local databases and certificate when working with disposable test data.
 
+### Recall overdue follow-ups
+
+Sentinel can queue reminders for missed appointments through the instance's configured outgoing SMS service. Enable the workflow in app settings after configuring a gateway and collecting consent.
+
+```json
+{
+  "followup_recall": {
+    "enabled": true,
+    "appointment_form": "outpatient_appointment",
+    "outcome_form": "outpatient_outcome",
+    "overdue_after_days": 0,
+    "interval_days": 2,
+    "max_reminders": 3,
+    "message": "Please contact your clinic to arrange a follow-up visit."
+  }
+}
+```
+
+The appointment report supplies `fields.patient_uuid` and a calendar date in `fields.appointment_date` using `YYYY-MM-DD`. The outcome report supplies the same patient UUID and the appointment report's document ID in `fields.appointment_id`. Submit the outcome form when the appointment is completed or cancelled. Record consent on the patient document as the boolean `followup_recall_opt_in: true` and clear it when the patient opts out.
+
+The first reminder becomes eligible the day after the appointment in UTC, plus `overdue_after_days`. Sentinel queues one reminder per appointment in the current cadence interval during the existing outbound send window. It skips elapsed intervals. The outgoing queue rechecks consent and whether the appointment is still open before handing a reminder to the gateway. Gateways control delivery once a message has been handed off.
+
+Use `translation_key` in place of `message` to use a deployment's translated reminder text. Set `enabled` to `false` to pause the workflow.
+
 ## Using the Core Framework
 
 If you are a developer looking to contribute to the Core Framework, you should follow the [contributor's guide](https://docs.communityhealthtoolkit.org/community/contributing/code/).

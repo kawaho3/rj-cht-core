@@ -60,6 +60,26 @@ describe('messaging service', () => {
         chai.expect(normalize.args[0][1]).to.equal('123');
       });
     });
+
+    it('clears ineligible follow-up recalls and keeps ordinary messages in the batch', async () => {
+      const recall = {
+        _id: 'followup-recall:appt:2026-12-09:0',
+        tasks: [{ state: 'pending', messages: [{ uuid: 'reminder', to: '+12025550101', message: 'Recall' }] }],
+      };
+      sinon.stub(db.medic, 'query').resolves({ rows: [
+        { id: recall._id, value: { id: 'reminder', to: '+12025550101', content: 'Recall' } },
+        { id: 'other', value: { id: 'other' } },
+      ] });
+      sinon.stub(db.medic, 'get').withArgs(recall._id).resolves(recall);
+      const put = sinon.stub(db.medic, 'put').resolves();
+      const canDeliver = sinon.stub().resolves(false);
+      sinon.stub(config, 'getTransitionsLib').returns({ followupRecall: { canDeliver } });
+
+      chai.expect(await service.getOutgoingMessages()).to.deep.equal([{ id: 'other' }]);
+      chai.expect(canDeliver.calledOnceWithExactly(recall)).to.equal(true);
+      chai.expect(put.calledOnceWithExactly(recall)).to.equal(true);
+      chai.expect(recall.tasks[0].state).to.equal('cleared');
+    });
   });
 
   describe('updateMessageTaskStates', () => {

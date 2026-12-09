@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<h:html xmlns="http://www.w3.org/2002/xforms" xmlns:h="http://www.w3.org/1999/xhtml"
+        xmlns:jr="http://openrosa.org/javarosa">
+  <h:head>
+    <h:title>Schedule outpatient follow-up</h:title>
+    <model>
+      <instance>
+        <data id="outpatient_appointment" version="1">
+          <inputs>
+            <source>user</source>
+            <contact><_id/></contact>
+          </inputs>
+          <patient_uuid tag="hidden"/>
+          <appointment_date/>
+          <meta tag="hidden"><instanceID/></meta>
+        </data>
+      </instance>
+      <bind nodeset="/data/inputs" relevant="./source = 'user'"/>
+      <bind nodeset="/data/inputs/contact/_id" type="string" required="true()"/>
+      <bind nodeset="/data/patient_uuid" type="string" calculate="../inputs/contact/_id"/>
+      <bind nodeset="/data/appointment_date" type="date" required="true()" constraint=". &gt;= today()"
+            jr:constraintMsg="Enter today or a future date."/>
+      <bind nodeset="/data/meta/instanceID" type="string" readonly="true()" jr:preload="uid"/>
+    </model>
+  </h:head>
+  <h:body class="pages">
+    <group ref="/data/inputs" appearance="field-list">
+      <group ref="/data/inputs/contact">
+        <input ref="/data/inputs/contact/_id" appearance="select-contact type-person">
+          <label>Patient</label>
+        </input>
+      </group>
+    </group>
+    <group appearance="field-list">
+      <input ref="/data/appointment_date">
+        <label>Follow-up date</label>
+      </input>
+    </group>
+  </h:body>
+</h:html>

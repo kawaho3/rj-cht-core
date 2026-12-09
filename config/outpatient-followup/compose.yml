@@ -1,0 +1,11 @@
+services:
+  api:
+    image: rj-cht-core/api:outpatient-followup
+    build:
+      args:
+        CHT_CONFIG_PACK: outpatient-followup
+  sentinel:
+    image: rj-cht-core/sentinel:outpatient-followup
+    build:
+      args:
+        CHT_CONFIG_PACK: outpatient-followup

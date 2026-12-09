@@ -83,6 +83,10 @@ unset cht_user cht_password
 
 Stop the stack with `docker compose -f docker-compose.local.yml down`. Add `--volumes` to discard the local databases and certificate when working with disposable test data.
 
+### Outpatient follow-up template
+
+Use the [outpatient follow-up template](config/outpatient-followup/README.md) to provision a fresh instance with its own branding, clinic-scoped coordinator role, and appointment workflow.
+
 ## Using the Core Framework
 
 If you are a developer looking to contribute to the Core Framework, you should follow the [contributor's guide](https://docs.communityhealthtoolkit.org/community/contributing/code/).

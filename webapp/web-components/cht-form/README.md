@@ -38,6 +38,7 @@ The following inputs are supported by the `cht-form` web component:
 - `formXml` (Required) - String value containing the ODK xform xml of the form to render.
 - `contactType` (Required for contact forms) - String value containing the contact type of the form to render (e.g. `person`, `district_hospital`, etc).
 - `user` - The user's settings document from the CouchDB `_users` database.
+- `voiceLanguage` - Optional initial dictation language. Set it to `en-IN` or `hi-IN` to enable voice entry.
 - `contactSummary` - The context data for the contact summary of the form's contact. Must not be set for `contact`
   forms.
 - `content` - The content data to provide when rendering the form. The `contact` field can be the hydrated contact
@@ -55,6 +56,30 @@ myForm.formHtml = formData.formHtml;
 myForm.formModel = formData.formModel;
 myForm.formXml = formData.formXml;
 ```
+
+### Optional voice entry
+
+Voice entry is off by default. To try it with the built example, open the page on localhost or HTTPS and run
+the following in the browser console.
+
+```js
+document.getElementById('myform').voiceLanguage = 'en-IN';
+```
+
+Focus a text, multiline text, integer or decimal question. Choose English (India) or हिन्दी, then press
+**Dictate** to start one recognition attempt. Focusing a field alone never starts the microphone.
+Review the preview and press **Use this answer** to replace the current field or **Discard** to keep it.
+Typing, changing fields or leaving the page cancels the pending answer. Submitting only includes confirmed
+values and manual edits. Setting `voiceLanguage` to `undefined` disables dictation again.
+
+Numeric fields accept digits, including Devanagari digits, with an optional minus sign and a decimal point for
+decimals. For example, `३.५` previews as `3.5`. Spellings such as “three” and quantities with units require manual
+entry. The usual Enketo validation rules still apply.
+
+The browser supplies speech recognition and may send audio to an external service. Only enable it where that
+processing is appropriate. Use synthetic data for testing. The component does not store audio or log transcripts.
+If the browser has no speech recognition support, the form stays in manual mode. If microphone access is denied
+or recognition fails, the current answer stays intact and you can keep typing.
 
 ### Form outputs
 

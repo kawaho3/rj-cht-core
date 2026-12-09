@@ -1,0 +1,8 @@
+@if (canExport) {
+  <button type="button" class="btn btn-link" [disabled]="preparing" (click)="print()">
+    {{ 'reports.print' | translate }}
+  </button>
+  @if (failed) {
+    <p role="alert">{{ 'reports.print.error' | translate }}</p>
+  }
+}

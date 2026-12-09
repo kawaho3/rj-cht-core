@@ -83,6 +83,12 @@ unset cht_user cht_password
 
 Stop the stack with `docker compose -f docker-compose.local.yml down`. Add `--volumes` to discard the local databases and certificate when working with disposable test data.
 
+### Save a report as PDF
+
+Open a visit summary or receipt in **Reports** and choose **Print or save as PDF**. Select **Save as PDF** in the browser print dialog. The export includes the deployment title and logo from CHT Branding, the visible report fields, and any available form images such as a captured signature.
+
+The action uses the signed-in user's existing report access. It requires `can_view_reports` and either `can_export_messages` or `can_export_all`. For offline users, sync the report and its attachments before exporting.
+
 ## Using the Core Framework
 
 If you are a developer looking to contribute to the Core Framework, you should follow the [contributor's guide](https://docs.communityhealthtoolkit.org/community/contributing/code/).

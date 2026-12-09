@@ -75,7 +75,8 @@ describe('Reports Content Component', () => {
     modalService = { show: sinon.stub() };
     authService = {
       isAdmin: sinon.stub(),
-      has: sinon.stub()
+      has: sinon.stub(),
+      any: sinon.stub().resolves(false)
     };
     sessionService = { isAdmin: sinon.stub() };
     searchTelemetryService = { recordReportSearch: sinon.stub() };

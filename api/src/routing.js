@@ -53,6 +53,7 @@ const infodoc = require('./controllers/infodoc');
 const impact = require('./controllers/impact');
 const targetController = require('./controllers/target');
 const credentials = require('./controllers/credentials');
+const webhooks = require('./controllers/webhooks');
 const archive = require('./controllers/archive');
 const authorization = require('./middleware/authorization');
 const deprecation = require('./middleware/deprecation');
@@ -788,6 +789,9 @@ app.putJson(`${appPrefix}update_settings/${environment.ddoc}`, settings.put); //
 app.putJson('/api/v1/settings', settings.put);
 
 app.get('/api/couch-config-attachments', couchConfigController.getAttachments);
+
+app.get('/api/v1/webhooks', authorization.handleAuthErrors, authorization.offlineUserFirewall, webhooks.list);
+app.postJson('/api/v1/webhooks', webhooks.create);
 
 app.put(
   '/api/v1/credentials/:key',

@@ -12,6 +12,7 @@
 const _ = require('lodash');
 const crypto = require('crypto');
 const objectPath = require('object-path');
+const webhook = require('./webhook');
 const urlJoin = require('url-join').default;
 const request = require('@medic/couch-request');
 const vm = require('vm');
@@ -36,6 +37,10 @@ const fetchPassword = async key => {
 
 // Maps a source document to a destination format using the given push config
 const mapDocumentToPayload = (doc, config, key) => {
+  if (webhook.isWebhook(config)) {
+    return webhook.map(doc, config, key);
+  }
+
   const normaliseSourceConfiguration = sourceConfiguration => {
     if (typeof sourceConfiguration === 'string') {
       return {
@@ -348,6 +353,7 @@ const alreadySent = (payload, configName, recordInfo) => {
 };
 
 module.exports = {
+  webhook,
   /**
    * Given a record and an outbound configuration, attempt to convert and deliver that payload.
    * Writes the success into the infodoc, but expects you to write it to CouchDB
@@ -370,7 +376,11 @@ module.exports = {
         return false;
       }
 
-      await sendPayload(payload, config);
+      if (webhook.isWebhook(config)) {
+        await webhook.post(configName, config, payload, OUTBOUND_REQ_TIMEOUT);
+      } else {
+        await sendPayload(payload, config);
+      }
       updateInfo(payload, recordInfo, configName);
       logger.info(`Pushed ${record._id} to ${configName}`);
       return true;

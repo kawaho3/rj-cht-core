@@ -38,6 +38,7 @@ angular.module('controllers').controller('MainCtrl',
       });
 
     $scope.webAppUrl = Location.path;
+    $scope.isDbAdmin = Session.isAdmin();
     $scope.logout = function() {
       Session.logout();
     };

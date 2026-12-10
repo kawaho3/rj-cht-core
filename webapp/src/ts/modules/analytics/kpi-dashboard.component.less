@@ -1,0 +1,80 @@
+@import (reference) 'variables';
+
+.kpi-dashboard {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px 16px;
+
+  @media (max-width: @media-mobile) {
+    padding-bottom: calc(@tab-navbar-size + 24px);
+  }
+
+  header, .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  header {
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+
+  h1, h2 {
+    margin: 0;
+    line-height: 1.35;
+    font-weight: 600;
+  }
+
+  h1 {
+    font-size: 24px;
+  }
+
+  .scope {
+    margin: 0 0 20px;
+    color: @text-secondary-color;
+  }
+
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+    gap: 16px;
+  }
+
+  article {
+    background: @form-background-color;
+    border: 1px solid @separator-color;
+    border-radius: 8px;
+    padding: 20px;
+
+    h2 {
+      font-size: 17px;
+    }
+
+    i {
+      color: @button-color;
+      margin-inline-end: 6px;
+    }
+
+    strong {
+      display: block;
+      font-size: 40px;
+      line-height: 1.2;
+      margin: 12px 0;
+    }
+
+    p {
+      margin: 0;
+      color: @text-secondary-color;
+    }
+  }
+
+  [data-metric="completed"] i {
+    color: @analytics-color;
+  }
+
+  [data-metric="overdue"] i {
+    color: @error-color;
+  }
+}

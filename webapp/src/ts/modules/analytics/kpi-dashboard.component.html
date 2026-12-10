@@ -1,0 +1,40 @@
+<div class="page scrolling">
+  <section class="kpi-dashboard" aria-labelledby="kpi-title" [attr.aria-busy]="loading">
+    <header>
+      <h1 id="kpi-title">{{ 'analytics.kpis.title' | translate }}</h1>
+      <div class="actions">
+        <button type="button" class="btn btn-default refresh" (click)="refresh()" [disabled]="loading || exporting">
+          <i class="fa fa-refresh" aria-hidden="true"></i> {{ 'Reload' | translate }}
+        </button>
+        @if (snapshot?.canExport) {
+          <button type="button" class="btn btn-primary export" (click)="exportCsv()" [disabled]="exporting">
+            <i class="fa fa-download" aria-hidden="true"></i> {{ 'export.button.download' | translate }} CSV
+          </button>
+        }
+      </div>
+    </header>
+    @if (loading) {
+      <div class="loader"></div>
+    } @else if (error) {
+      <p class="alert alert-danger" role="alert">{{ 'analytics.connection.error' | translate }}</p>
+    } @else if (snapshot) {
+      <p class="scope">
+        {{ (snapshot.instanceWide ? 'analytics.kpis.instance' : 'analytics.kpis.personal') | translate }}
+        <span aria-hidden="true"> · </span>
+        <time [attr.datetime]="snapshot.asOf">{{ snapshot.asOf }}</time>
+      </p>
+      <div class="metrics">
+        @for (metric of metrics; track metric.key) {
+          <article [attr.data-metric]="metric.key">
+            <h2>
+              <i class="fa fa-{{ metric.icon }}" aria-hidden="true"></i>
+              {{ ('analytics.kpis.' + metric.key) | translate }}
+            </h2>
+            <strong>{{ snapshot[metric.key] | localizeNumber }}</strong>
+            <p>{{ ('analytics.kpis.' + metric.key + '.description') | translate }}</p>
+          </article>
+        }
+      </div>
+    }
+  </section>
+</div>

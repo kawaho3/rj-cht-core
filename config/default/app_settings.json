@@ -168,6 +168,7 @@
     "can_export_feedback": [
       "program_officer"
     ],
+    "can_export_kpi_dashboard": [],
     "can_export_messages": [
       "analytics",
       "program_officer",
@@ -207,6 +208,10 @@
       "program_officer",
       "chw_supervisor",
       "chw"
+    ],
+    "can_view_kpi_dashboard": [
+      "program_officer",
+      "chw_supervisor"
     ],
     "can_view_call_action": [
       "program_officer",

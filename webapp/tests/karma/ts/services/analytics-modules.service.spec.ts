@@ -5,20 +5,24 @@ import { expect, assert } from 'chai';
 import { AnalyticsModulesService } from '@mm-services/analytics-modules.service';
 import { SettingsService } from '@mm-services/settings.service';
 import { TargetAggregatesService } from '@mm-services/target-aggregates.service';
+import { AuthService } from '@mm-services/auth.service';
 
 describe('AnalyticsModulesService', () => {
   let service: AnalyticsModulesService;
   let targetAggregatesService;
   let settingsService;
+  let authService;
 
   beforeEach(() => {
     targetAggregatesService = { isEnabled: sinon.stub() };
     settingsService = { get: sinon.stub() };
+    authService = { has: sinon.stub().resolves(false) };
 
     TestBed.configureTestingModule({
       providers: [
         { provide: TargetAggregatesService, useValue: targetAggregatesService },
         { provide: SettingsService, useValue: settingsService },
+        { provide: AuthService, useValue: authService },
       ],
     });
 
@@ -27,6 +31,21 @@ describe('AnalyticsModulesService', () => {
 
   afterEach(() => {
     sinon.restore();
+  });
+
+  it('shows the dashboard only with both permissions, independently of configured targets', async () => {
+    settingsService.get.resolves({});
+    expect(await service.get()).to.be.empty;
+    expect(authService.has.args[0][0]).to.deep.equal(['can_view_analytics', 'can_view_kpi_dashboard']);
+
+    authService.has.resolves(true);
+    const modules = await service.get();
+    expect(modules).to.have.length(1);
+    expect(modules[0]).to.deep.include({
+      id: 'kpi-dashboard',
+      label: 'analytics.kpis.title',
+      route: ['/', 'analytics', 'kpi-dashboard']
+    });
   });
 
   it('should throw an error when settings fails', () => {

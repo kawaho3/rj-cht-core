@@ -19,12 +19,17 @@ describe('named outbound webhooks', () => {
     form: 'visit',
     fields: { attended: false, group: { total: 0, private: 'not for export' } }
   };
+  const bindingKey = 'outbound-webhook-binding-visits';
+  const tokenKey = 'webhook-visits';
   let vault;
+  let token;
   let receipt;
   let logs;
 
   beforeEach(() => {
-    vault = sinon.stub(settings, 'getCredentials').resolves('example-test-token');
+    vault = sinon.stub(settings, 'getCredentials');
+    token = vault.withArgs(tokenKey).resolves('example-test-token');
+    vault.withArgs(bindingKey).resolves(JSON.stringify([url, 'visit', Object.entries(config.mapping).sort()]));
     receipt = {};
     logs = ['info', 'debug', 'warn', 'error'].map(level => sinon.stub(logger, level));
   });
@@ -65,7 +70,7 @@ describe('named outbound webhooks', () => {
       };
       assert.deepEqual(requests, [expected, expected]);
       assert.equal(fetch.callCount, 2);
-      assert.deepEqual(vault.args, [['webhook-visits'], ['webhook-visits']]);
+      assert.deepEqual(vault.args, [[bindingKey], [tokenKey], [bindingKey], [tokenKey]]);
       assert.equal(receipt.completed_tasks.length, 1);
       assert.equal(receipt.completed_tasks[0].name, name);
       assert.doesNotMatch(JSON.stringify(receipt), /example-test-token|attended|private/);
@@ -97,11 +102,52 @@ describe('named outbound webhooks', () => {
     sinon.assert.notCalled(vault);
   });
 
+  it('checks credential availability without exposing vault errors', async () => {
+    assert.equal(await outbound.webhook.hasCredential(name), true);
+    token.resolves(null);
+    assert.equal(await outbound.webhook.hasCredential(name), false);
+    token.resolves('invalid token');
+    assert.equal(await outbound.webhook.hasCredential(name), false);
+    token.rejects(new Error('private vault details'));
+    assert.equal(await outbound.webhook.hasCredential(name), false);
+  });
+
+  it('binds the approved URL, form and fields even if settings are edited outside the admin UI', async () => {
+    const fetch = sinon.stub(global, 'fetch');
+    const save = sinon.stub(settings, 'setCredentials').resolves();
+    await outbound.webhook.approve(name, config);
+    assert.deepEqual(save.firstCall.args, [bindingKey, await vault(bindingKey)]);
+    for (const change of [
+      { destination: { type: 'webhook', url: url + '/other' } },
+      { destination: { type: 'webhook', url: 'https://different.example/' } },
+      { mapping: { extra: 'doc.fields.group.private' } },
+      { form: 'another_visit' },
+    ]) {
+      const altered = { ...config, ...change };
+      await assert.rejects(outbound.send(altered, name, { ...report, form: altered.form }, receipt), /not approved/);
+    }
+    vault.withArgs(bindingKey).rejects(new Error('private vault details'));
+    await assert.rejects(outbound.send(config, name, report, receipt), /approval unavailable/);
+    save.rejects(new Error('private vault details'));
+    await assert.rejects(outbound.webhook.approve(name, config), /Unable to store webhook approval/);
+    sinon.assert.notCalled(token);
+    sinon.assert.notCalled(fetch);
+    assert.doesNotMatch(JSON.stringify(logs.map(log => log.args)), /private vault details/);
+  });
+
+  it('does not retry a successful response when discarding the response body fails', async () => {
+    const cancel = sinon.stub().rejects(new Error('response already closed'));
+    sinon.stub(global, 'fetch').resolves({ ok: true, body: { cancel } });
+    assert.equal(await outbound.send(config, name, report, receipt), true);
+    sinon.assert.calledOnce(cancel);
+    assert.equal(receipt.completed_tasks.length, 1);
+  });
+
   it('keeps missing credentials, vault details and transport errors out of the queue and logs', async () => {
     const fetch = sinon.stub(global, 'fetch').rejects(new Error('private network details'));
-    vault.onFirstCall().resolves(undefined);
-    vault.onSecondCall().rejects(new Error('private vault details'));
-    vault.onThirdCall().resolves('token\ninvalid');
+    token.onFirstCall().resolves(undefined);
+    token.onSecondCall().rejects(new Error('private vault details'));
+    token.onThirdCall().resolves('token\ninvalid');
     for (let i = 0; i < 3; i++) {
       await assert.rejects(outbound.send(config, name, report, receipt), /credential unavailable/);
     }

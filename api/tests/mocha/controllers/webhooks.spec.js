@@ -29,6 +29,7 @@ describe('Webhook administration', () => {
     sinon.stub(db.medic, 'put').resolves();
     sinon.stub(db.sentinel, 'query').resolves({ rows: [] });
     sinon.stub(settings, 'getCredentials').resolves('test-secret');
+    sinon.stub(settings, 'setCredentials').resolves();
     sinon.stub(serverUtils, 'error');
   });
 
@@ -48,6 +49,8 @@ describe('Webhook administration', () => {
   it('preserves other destinations, transitions and the settings revision when adding a webhook', async () => {
     await controller.create(req, res);
     sinon.assert.calledOnceWithExactly(settings.getCredentials, 'webhook-visits');
+    const approved = JSON.stringify([url, 'visit', Object.entries(mapping)]);
+    sinon.assert.calledOnceWithExactly(settings.setCredentials, 'outbound-webhook-binding-visits', approved);
     sinon.assert.calledOnceWithExactly(db.medic.put, {
       _id: 'settings', _rev: '3-abc',
       settings: {
@@ -58,6 +61,13 @@ describe('Webhook administration', () => {
     sinon.assert.calledWith(res.status, 201);
     sinon.assert.calledOnceWithExactly(res.json, { ok: true });
     sinon.assert.notCalled(serverUtils.error);
+  });
+
+  it('does not activate a webhook if its protected approval cannot be saved', async () => {
+    settings.setCredentials.rejects(new Error('private details'));
+    await controller.create(req, res);
+    sinon.assert.notCalled(db.medic.put);
+    assert.equal(serverUtils.error.firstCall.args[0].message, 'Unable to store webhook approval');
   });
 
   it('rejects collisions, implicit activation, inline tokens, expressions and missing credentials', async () => {

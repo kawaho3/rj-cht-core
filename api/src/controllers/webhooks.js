@@ -64,6 +64,8 @@ const create = async (req, res, doc) => {
   if (!await webhook.hasCredential(name)) {
     return serverUtils.error({ code: 400, reason: 'Configure the webhook bearer credential first' }, req, res);
   }
+  // No delivery is possible until this exact URL, form and field set are approved in the vault.
+  await webhook.approve(name, config);
   if (!enabled(settings)) {
     settings.transitions = settings.transitions || {};
     settings.transitions.mark_for_outbound = true;

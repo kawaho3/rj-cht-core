@@ -81,3 +81,9 @@ node_modules/.bin/mocha sentinel/tests/unit/schedule/outbound.spec.js
 The receiver returns 503 and then 204. Both attempts contain only `reference`, `attended` and `total`,
 including the values `false` and `0`. A third identical submission produces no request. The status fixture
 verifies the pending count falls from one to zero while the delivery count increases by one.
+
+## Destination approval
+
+The database administrator approves the exact HTTPS URL, form and field mapping when creating a destination. The API stores that approval separately under `outbound-webhook-binding-<name>` in the credential vault. The sender checks it before reading the bearer credential on every delivery. Rotating the token under the existing name does not change the approval.
+
+The general settings API restricts changes to outbound definitions and activation to database administrators. Changing a URL or mapping directly in app settings does not authorize delivery. To change an approved destination, provision a new name and token through the documented setup and retire the previous definition as an administrator. Recreate any pre-release webhooks created without an approval. If concurrent setup returns a conflict, verify the definition and its approval before resuming delivery.

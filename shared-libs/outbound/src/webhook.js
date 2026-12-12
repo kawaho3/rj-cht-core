@@ -66,11 +66,36 @@ const getToken = async name => {
   throw new Error('Webhook bearer credential unavailable');
 };
 
+// Keep the administrator-approved destination and field selection outside editable app settings.
+// The bearer credential may be rotated independently without changing its approved use.
+const binding = config => JSON.stringify([
+  config.destination.url, config.form, Object.keys(config.mapping).sort().map(key => [key, config.mapping[key]])
+]);
+
+const approve = async (name, config) => {
+  try {
+    await secureSettings.setCredentials('outbound-webhook-binding-' + name, binding(config));
+  } catch {
+    throw new Error('Unable to store webhook approval');
+  }
+};
+
 const post = async (name, config, payload, timeout) => {
+  const url = config.destination.url;
+  const expected = binding(config);
+  let approved;
+  try {
+    approved = await secureSettings.getCredentials('outbound-webhook-binding-' + name);
+  } catch {
+    throw new Error('Webhook approval unavailable');
+  }
+  if (approved !== expected) {
+    throw new Error('Webhook destination or mapping is not approved');
+  }
   const token = await getToken(name);
   let response;
   try {
-    response = await fetch(config.destination.url, {
+    response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
       body: JSON.stringify(payload),
@@ -90,4 +115,4 @@ const post = async (name, config, payload, timeout) => {
 
 const hasCredential = name => getToken(name).then(() => true, () => false);
 
-module.exports = { isWebhook, isValid, matches, map, post, hasCredential };
+module.exports = { isWebhook, isValid, matches, map, post, hasCredential, approve };

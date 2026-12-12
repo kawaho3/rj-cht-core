@@ -142,10 +142,12 @@ module.exports = {
   put: (req, res) => {
     return auth
       .check(req, ['can_edit', 'can_configure'])
-      .then(() => {
+      .then(userCtx => {
         const replace = req.query && req.query.replace;
         const overwrite = req.query && req.query.overwrite;
-        return settingsService.update(req.body, replace, overwrite);
+        // Both the current and legacy settings routes share this check.
+        const canManageOutbound = Boolean(userCtx && auth.isDbAdmin(userCtx));
+        return settingsService.update(req.body, replace, overwrite, canManageOutbound);
       })
       .then(result => {
         res.json({ success: true, updated: !!result });

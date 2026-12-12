@@ -24,6 +24,9 @@ const relevantTo = (doc) => {
   return Object.keys(pushes)
     .filter(key => {
       const conf = pushes[key];
+      if (outbound.webhook.isWebhook(conf)) {
+        return outbound.webhook.matches(conf, doc);
+      }
       return conf.relevant_to && vm.runInNewContext(conf.relevant_to, { doc });
     })
     .map(key => [pushes[key], key]);
@@ -65,9 +68,13 @@ const markForOutbound = (change) => {
     }
 
     return db.sentinel.get(`task:outbound:${change.doc._id}`)
-      .then(existingOutboundTask => {
-        // TODO: deal with either ignoring or topping up existing queue
-        logger.info(`${existingOutboundTask._id} already exists, ignoring`);
+      .then(task => {
+        const queue = [...new Set([...task.queue, ...failedKeys])];
+        if (queue.length === task.queue.length) {
+          logger.info(`${task._id} already queued`);
+          return;
+        }
+        return db.sentinel.put({ ...task, queue });
       })
       .catch(err => {
         if (err.status !== 404) {

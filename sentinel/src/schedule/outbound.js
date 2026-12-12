@@ -3,6 +3,7 @@ const db = require('../db');
 const logger = require('@medic/logger');
 const lineage = require('@medic/lineage')(Promise, db.medic);
 const outbound = require('@medic/outbound');
+const { webhook } = outbound;
 const infodocLib = require('@medic/infodoc');
 infodocLib.initLib(db.medic, db.sentinel);
 
@@ -87,19 +88,19 @@ const getConfigurationsToPush = (config, taskDoc) => {
 
 // Remove the push task from the task's queue
 const removeConfigKeyFromTask = (taskDoc, key) => {
-  taskDoc.queue.splice(key, 1);
-  if (taskDoc.queue.length === 0) {
+  const updated = { ...taskDoc, queue: taskDoc.queue.filter(name => name !== key) };
+  if (updated.queue.length === 0) {
     // Done with this queue completely
-    taskDoc._deleted = true;
+    updated._deleted = true;
   }
 
-  return db.sentinel.put(taskDoc)
+  return db.sentinel.put(updated)
     .then(({rev}) => {
       // This works because we are running a single push one at a time and we're passing a
       // shared reference around (so the next singlePush to run against the same task will have
       // a reference to this same doc with the updated rev). If we refactor this code to be more
       // efficient we need to be careful to not cause conflicts against the task document.
-      taskDoc._rev = rev;
+      Object.assign(taskDoc, updated, { _rev: rev });
     });
 };
 
@@ -118,11 +119,16 @@ const singlePush = (taskDoc, medicDoc, infoDoc, config, key) => Promise
       return removeConfigKeyFromTask(taskDoc, key);
     }
 
+    // The record can have changed since it was queued. Never send an unrelated form.
+    if (webhook.isWebhook(config) && !webhook.matches(config, medicDoc)) {
+      return removeConfigKeyFromTask(taskDoc, key);
+    }
+
     return outbound
       .send(config, key, medicDoc, infoDoc)
-      // Worked, remove entry from queue and store infodoc that outbound service has updated
-      .then(() => removeConfigKeyFromTask(taskDoc, key))
-      .then(() => infodocLib.saveCompletedTasks(medicDoc._id, infoDoc));
+      // Persist duplicate suppression before acknowledging the queue item.
+      .then(sent => sent !== false && infodocLib.saveCompletedTasks(medicDoc._id, infoDoc))
+      .then(() => removeConfigKeyFromTask(taskDoc, key));
   })
   .catch((err) => {
     logger.warn(`Unable to push ${medicDoc._id} for ${key}: %o`, err);

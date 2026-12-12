@@ -6,6 +6,7 @@ const later = require('later');
 const config = require('../../../src/config');
 const db = require('../../../src/db');
 
+config.initTransitionLib();
 const outbound = rewire('../../../src/schedule/outbound');
 
 describe('outbound schedule', () => {
@@ -378,6 +379,34 @@ describe('outbound schedule', () => {
         });
     });
 
+    it('removes only the successful destination even if a previous one is still pending', async () => {
+      const task = { queue: ['pending', 'sent'] };
+      send.resolves(true);
+      infodocSaveCompletedTasks.resolves();
+      sentinelPut.resolves({ rev: '2-abc' });
+      await outbound.__get__('singlePush')(task, { _id: 'report' }, {}, {}, 'sent');
+      assert.deepEqual(task, { queue: ['pending'], _rev: '2-abc' });
+      sinon.assert.callOrder(infodocSaveCompletedTasks, sentinelPut);
+    });
+
+    it('keeps a destination queued when the delivery receipt cannot be saved', async () => {
+      const task = { queue: ['pending'] };
+      send.resolves(true);
+      infodocSaveCompletedTasks.rejects(new Error('unavailable'));
+      await outbound.__get__('singlePush')(task, { _id: 'report' }, {}, {}, 'pending');
+      assert.deepEqual(task.queue, ['pending']);
+      sinon.assert.notCalled(sentinelPut);
+    });
+
+    it('discards a webhook retry if the report no longer matches the selected form', async () => {
+      const task = { queue: ['visit'] };
+      const config = { destination: { type: 'webhook' }, form: 'visit' };
+      sentinelPut.resolves({ rev: '2-abc' });
+      await outbound.__get__('singlePush')(task, { type: 'data_record', form: 'other' }, {}, config, 'visit');
+      sinon.assert.notCalled(send);
+      assert.isTrue(task._deleted);
+    });
+
     it('should not remove the queue entry or update the info doc if it fails', () => {
       const config = {
         some: 'config'
@@ -555,7 +584,6 @@ describe('outbound schedule', () => {
       attachInfoDocs = sinon.stub();
       restores.push(outbound.__set__('attachInfoDocs', attachInfoDocs));
 
-      config.initTransitionLib();
     });
 
     afterEach(() => {

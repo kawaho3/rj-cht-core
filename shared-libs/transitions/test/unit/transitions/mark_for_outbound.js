@@ -55,7 +55,7 @@ describe('mark for outbound', () => {
       config.get.returns(configDoc);
       outbound.send.resolves(true);
       db.sentinel.put.resolves(true);
-      db.sentinel.get.resolves({});
+      db.sentinel.get.resolves({ queue: ['test-push-2'] });
 
       return markForOutbound
         .onMatch(change)
@@ -121,6 +121,19 @@ describe('mark for outbound', () => {
           assert.isTrue(db.sentinel.put.args[0][0].queue.includes('test-push-2'));
           assert.isTrue(db.sentinel.put.args[0][0].queue.includes('test-push-3'));
         });
+    });
+
+    it('adds a failed webhook to the existing queue once and ignores unrelated forms', async () => {
+      const webhook = { form: 'visit', destination: { type: 'webhook' } };
+      change.doc = { type: 'data_record', form: 'visit', _id: 'report' };
+      config.get.returns({ first: webhook, second: webhook, unrelated: { ...webhook, form: 'other' } });
+      db.sentinel.get.resolves({ _id: 'task:outbound:report', _rev: '1-a', queue: ['first'] });
+      outbound.send.rejects();
+      await markForOutbound.onMatch(change);
+      assert.deepEqual(outbound.send.args.map(args => args[1]), ['first', 'second']);
+      sinon.assert.calledOnceWithExactly(db.sentinel.put, {
+        _id: 'task:outbound:report', _rev: '1-a', queue: ['first', 'second']
+      });
     });
 
     it('returns false when no relevant configs exist', () => {

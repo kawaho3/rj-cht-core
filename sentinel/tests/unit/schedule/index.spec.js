@@ -24,6 +24,7 @@ const oneInterval = 5 * 60 * 1000;
 
 const ALL_SCHEDULED_TASKS = [
   'dueTasks',
+  'followupRecall',
   'reminders',
   'replications',
   'outbound',
@@ -40,6 +41,7 @@ describe('scheduler', () => {
       clock = sinon.useFakeTimers();
       unit = rewire('../../../src/schedule/index'); // rewire AFTER we fake time setTimeout
       sinon.stub(transitionsLib.dueTasks, 'execute');
+      sinon.stub(transitionsLib.followupRecall, 'execute').resolves();
       sinon.stub(reminders, 'execute');
       sinon.stub(replications, 'execute');
       sinon.stub(outbound, 'execute');
@@ -68,6 +70,7 @@ describe('scheduler', () => {
       unit.init();
 
       assert.equal(unit.__get__('sendable').callCount, 1);
+      assert.equal(transitionsLib.followupRecall.execute.firstCall.args[0], unit.__get__('sendable'));
       assert.equal(transitionsLib.dueTasks.execute.callCount, 1);
       assert.equal(reminders.execute.callCount, 1);
       assert.equal(replications.execute.callCount, 1);

@@ -18,6 +18,10 @@ const view = {
   map: require('!!raw-loader!../../../../../../ddocs/medic-db/medic-client/views/follow_up_kpis/map.js').default,
   reduce: require('!!raw-loader!../../../../../../ddocs/medic-db/medic-client/views/follow_up_kpis/reduce').default,
 };
+const outcomes = {
+  map: require('!!raw-loader!../../../../../../ddocs/medic-db/medic-client/views/follow_up_outcomes/map.js').default,
+  reduce: require('!!raw-loader!../../../../../../ddocs/medic-db/medic-client/views/follow_up_outcomes/reduce').default,
+};
 const task = (user, owner, state, dueDate?, forId?) => ({
   _id: uuid(),
   type: 'task',
@@ -26,6 +30,17 @@ const task = (user, owner, state, dueDate?, forId?) => ({
   state,
   emission: { dueDate, forId },
 });
+const visit = (user, person, outcome = 'completed', reported = 200) => {
+  const source = uuid();
+  const action = { type: 'report', form: 'outpatient_outcome', content: { source_id: source } };
+  return [
+    { ...task(user, person, 'Completed'), emission: { forId: person, actions: [action] } },
+    { _id: source, type: 'data_record', form: 'outpatient_appointment', reported_date: 100,
+      fields: { patient_uuid: person, appointment_date: '2026-04-01' } },
+    { _id: uuid(), type: 'data_record', form: 'outpatient_outcome', reported_date: reported,
+      fields: { patient_uuid: person, appointment_id: source, outcome } },
+  ];
+};
 const seed = () => [
   task('asha', 'household', 'Ready', '2026-04-05', 'case-a'),
   task('asha', 'household', 'Ready', '2026-04-05', 'case-a'),
@@ -33,17 +48,21 @@ const seed = () => [
   task('asha', 'case-b', 'Ready', '2026-04-07'),
   task('asha', 'case-b', 'Ready', '2026-04-08'),
   task('asha', 'case-b', 'Ready', '2026-02-30'),
-  task('asha', 'case-a', 'Completed', '2026-04-01'),
-  task('asha', 'case-c', 'Completed'),
-  task('asha', 'case-c', 'Completed'),
-  task('asha', 'case-d', 'Completed'),
+  ...visit('asha', 'case-a'),
+  ...visit('asha', 'case-c'),
+  ...visit('asha', 'case-c'),
+  ...visit('asha', 'case-d'),
+  ...visit('asha', 'case-d', 'cancelled'),
+  ...visit('asha', 'case-d', 'pending'),
+  ...visit('asha', 'case-d', 'completed', 90),
+  task('asha', 'unrelated', 'Completed'),
   task('asha', 'case-d', 'Failed', '2026-04-02'),
   task('asha', 'case-e', 'Cancelled', '2026-04-02'),
   task('asha', 'case-f', 'Draft', '2026-04-09'),
   task('lee', 'case-a', 'Ready', '2026-04-04'),
   task('lee', 'case-g', 'Ready', '2026-04-05'),
   task('lee', 'case-h', 'Ready', '2026-04-06'),
-  task('lee', 'case-h', 'Completed'),
+  ...visit('lee', 'case-h'),
   { ...task('asha', 'case-i', 'Ready'), emission: { deleted: true } },
   { ...task('asha', 'case-j', 'Completed'), type: 'data_record' },
 ];
@@ -68,7 +87,7 @@ describe('KPI dashboard', () => {
   beforeEach(async () => {
     sinon.stub(Date, 'now').returns(new Date(2026, 3, 7, 0, 1).getTime());
     db = new PouchDB('dashboard-' + uuid());
-    await db.put({ _id: '_design/medic-client', views: { follow_up_kpis: view } });
+    await db.put({ _id: '_design/medic-client', views: { follow_up_kpis: view, follow_up_outcomes: outcomes } });
     await db.bulkDocs(seed());
     dbService = { get: sinon.stub().returns(db) };
     session = { userCtx: sinon.stub().returns({ name: 'asha' }), isOnlineOnly: sinon.stub().returns(false) };
@@ -118,7 +137,7 @@ describe('KPI dashboard', () => {
       expect(dbService.get.args).to.deep.equal([[]]);
       expect(find('.scope').textContent).to.include('analytics.kpis.' + scope);
       expect(totals()).to.deep.equal(expected);
-      await db.put(task('asha', 'case-new', 'Completed'));
+      await db.bulkDocs(visit('asha', 'case-new'));
 
       find('.export').click();
       await render();
@@ -133,6 +152,19 @@ describe('KPI dashboard', () => {
       await render();
       expect(totals()[1]).to.equal(String(Number(expected[1]) + 1));
     });
+  });
+
+  it('counts one completed visit despite duplicate tasks or reports and excludes cancelled visits', async () => {
+    const [completed, appointment, report] = visit('asha', 'case-x');
+    await db.bulkDocs([
+      completed, appointment, report,
+      { ...completed, _id: uuid() },
+      { ...report, _id: uuid() },
+      ...visit('asha', 'case-x', 'cancelled'),
+    ]);
+    expect((await service.get()).completed).to.equal(5);
+    await db.put({ ...report, _id: uuid(), fields: { ...report.fields, outcome: 'cancelled' } });
+    expect((await service.get()).completed).to.equal(4);
   });
 
   it('does not query any database without a session or dashboard permission', async () => {

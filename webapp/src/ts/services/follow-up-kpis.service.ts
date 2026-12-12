@@ -37,6 +37,35 @@ export class FollowUpKpisService {
     }
   }
 
+  // Look up only the appointments referenced by tasks in the viewer's scope. Grouping collapses
+  // duplicate reports and repeated worker assignments without fetching any report bodies.
+  private async completedVisits(db: ReturnType<DbService['get']>, candidates: string[][]) {
+    const completed = new Set<string>();
+    const batchSize = 100;
+    for (let start = 0; start < candidates.length; start += batchSize) {
+      const batch = candidates.slice(start, start + batchSize);
+      const keys = batch.flatMap(([person, id, form]) => [
+        [person, id], [person, id, form, 'completed'], [person, id, form, 'cancelled']
+      ]);
+      const { rows } = await db.query('medic-client/follow_up_outcomes', { keys, reduce: true, group: true });
+      const dates = new Map<string, number>();
+      for (const row of rows) {
+        dates.set(JSON.stringify(row.key), row.value.max);
+      }
+      for (const [person, id, form] of batch) {
+        const appointment = JSON.stringify([person, id]);
+        const created = dates.get(appointment);
+        const fulfilled = dates.get(JSON.stringify([person, id, form, 'completed']));
+        const cancelled = dates.get(JSON.stringify([person, id, form, 'cancelled']));
+        if (created !== undefined && fulfilled !== undefined && fulfilled >= created &&
+            (cancelled === undefined || cancelled < created)) {
+          completed.add(appointment);
+        }
+      }
+    }
+    return completed.size;
+  }
+
   async get(): Promise<FollowUpKpis> {
     const username = this.session.userCtx()?.name;
     if (!username || !await this.auth.has(KPI_PERMISSIONS)) {
@@ -47,8 +76,9 @@ export class FollowUpKpisService {
     const instanceWide = this.session.isOnlineOnly();
     const scope = instanceWide ? null : PREFIXES.COUCH_USER + username;
     const asOf = toLocalIsoDate(Date.now());
+    const db = this.db.get();
     const [result, canExport] = await Promise.all([
-      this.db.get().query('medic-client/follow_up_kpis', {
+      db.query('medic-client/follow_up_kpis', {
         startkey: [scope],
         endkey: [scope, {}],
         reduce: true,
@@ -59,15 +89,18 @@ export class FollowUpKpisService {
 
     this.checkViewer(username, instanceWide);
     const snapshot = { viewer: username, asOf, instanceWide, activeCases: 0, completed: 0, overdue: 0, canExport };
-    for (const { key: [, metric, value], value: count } of result.rows) {
+    const candidates: string[][] = [];
+    for (const { key: [, metric, value, source, form], value: count } of result.rows) {
       if (metric === 'case') {
         snapshot.activeCases++;
-      } else if (metric === 'completed') {
-        snapshot.completed += count;
+      } else if (metric === 'follow-up') {
+        candidates.push([value, source, form]);
       } else if (metric === 'due' && value < asOf) {
         snapshot.overdue += count;
       }
     }
+    snapshot.completed = await this.completedVisits(db, candidates);
+    this.checkViewer(username, instanceWide);
     return snapshot;
   }
 

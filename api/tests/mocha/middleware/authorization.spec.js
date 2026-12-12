@@ -276,6 +276,33 @@ describe('Authorization middleware', () => {
     });
   });
 
+  describe('checkKpiView', () => {
+    it('requires both dashboard permissions for the task and outcome views', () => {
+      testReq.userCtx = { name: 'viewer', roles: ['custom_online'] };
+      const permissions = sinon.stub(auth, 'hasAllPermissions').returns(false);
+      for (const view of ['follow_up_kpis', 'follow_up_outcomes']) {
+        testReq.params = { design: 'medic-client', view };
+        middleware.checkKpiView(testReq, testRes, next);
+        expect(permissions.lastCall.args).to.deep.equal([
+          testReq.userCtx, ['can_view_analytics', 'can_view_kpi_dashboard']
+        ]);
+        expect(serverUtils.error.lastCall.args[0].code).to.equal(403);
+      }
+      sinon.assert.notCalled(next);
+      permissions.returns(true);
+      middleware.checkKpiView(testReq, testRes, next);
+      sinon.assert.calledOnce(next);
+    });
+
+    it('preserves access checks on unrelated views', () => {
+      const permissions = sinon.stub(auth, 'hasAllPermissions').returns(false);
+      testReq.params = { design: 'medic-client', view: 'contacts' };
+      middleware.checkKpiView(testReq, testRes, next);
+      sinon.assert.notCalled(permissions);
+      sinon.assert.calledOnce(next);
+    });
+  });
+
   describe('offlineUserFirewall', () => {
     it('should block offline users', () => {
       testReq.userCtx = { name: 'user' };

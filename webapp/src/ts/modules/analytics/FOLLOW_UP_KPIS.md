@@ -1,8 +1,9 @@
 # Follow-up dashboard
 
 Open **Analytics → Follow-up dashboard** at `/#/analytics/kpi-dashboard`.
-The dashboard reads the `medic-client/follow_up_kpis` view. Deploy the updated
-design document with the webapp. No reporting targets are required.
+The dashboard uses `medic-client/follow_up_kpis` and `medic-client/follow_up_outcomes`.
+Deploy the updated design document, API and webapp together. The API checks the two dashboard
+permissions on direct view requests. No reporting targets are required.
 
 ## Access and scope
 
@@ -21,8 +22,16 @@ allow a view-only role to download just these totals, grant the former.
 | Metric | Counting rule |
 | --- | --- |
 | Active cases | Count each contact with a `Ready` task once in the selected scope. Use `emission.forId` when present, falling back to the task owner. |
-| Completed follow-ups | Count each `Completed` task in the available records. Purging tasks can lower the total. |
+| Completed follow-ups | Count a patient’s appointment once when a completed task links it to a valid completion report. Exclude cancellations. |
 | Overdue work | Count each `Ready` task with a valid `YYYY-MM-DD` due date before the viewer's local date. Tasks due today are excluded. |
+
+A completed task must have a report action with `content.source_id` pointing to an appointment report.
+The source needs a valid `fields.appointment_date` and a matching `fields.patient_uuid`. The action’s form
+must match the outcome report. Its `fields.appointment_id` and `fields.patient_uuid` must match the appointment
+and task subject. Only `fields.outcome = completed` at or after the appointment report time qualifies.
+A linked `cancelled` outcome at or after that time excludes the visit, even if an older rule marked the task
+as completed. Pending, invalid, unrelated and predated reports cannot add a visit. Custom forms can use
+the same field contract. Purged or unsynced tasks or reports can lower the total.
 
 The view skips deleted emissions and tasks without an emission. **Reload**
 refreshes the counts and the date. The CSV contains one row with the displayed

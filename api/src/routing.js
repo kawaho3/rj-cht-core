@@ -349,6 +349,9 @@ ONLINE_ONLY_ENDPOINTS.forEach(url => {
   return app.all(routePrefix + url, authorization.handleAuthErrors, authorization.offlineUserFirewall);
 });
 
+// Check dashboard permissions before the generic CouchDB proxy, including POST multi-key queries.
+app.all(`${routePrefix}_design/:design/_view/:view{/{*suffix}}`, authorization.checkKpiView);
+
 // allow anyone to access their session
 app.all('/_session', connectedUserLog, function(req, res) {
   const given = cookie.get(req, 'userCtx');

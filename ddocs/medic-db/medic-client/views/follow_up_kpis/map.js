@@ -6,11 +6,20 @@ function(doc) {
 
   // Group before returning results. One case can have several tasks and several workers.
   const emitFor = function(scope) {
+    const contact = doc.emission.forId || doc.owner;
     if (doc.state === 'Completed') {
-      emit([scope, 'completed']);
+      // A resolved task may also mean cancellation. Verify its linked outcome separately.
+      if (typeof contact === 'string' && contact && Array.isArray(doc.emission.actions)) {
+        doc.emission.actions.forEach(function(action) {
+          const source = action && action.content && action.content.source_id;
+          if (typeof source === 'string' && source && action.type === 'report' &&
+              typeof action.form === 'string' && action.form) {
+            emit([scope, 'follow-up', contact, source, action.form]);
+          }
+        });
+      }
       return;
     }
-    const contact = doc.emission.forId || doc.owner;
     if (typeof contact === 'string' && contact) {
       emit([scope, 'case', contact]);
     }

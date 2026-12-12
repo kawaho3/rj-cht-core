@@ -55,3 +55,46 @@ if "${review[@]}" --approve "$token"; then
   exit 1
 fi
 echo "Instance validation, review, installation, settings preservation and duplicate protection passed."
+
+# Exercise the installed rule in the disposable stack. There is no SMS gateway.
+compose restart sentinel
+node <<'JS'
+const assert = require('node:assert/strict');
+const { setTimeout: delay } = require('node:timers/promises');
+const { connect } = require('./scripts/form-builder/install');
+
+const exercise = async () => {
+  const { request, origin } = connect(process.env);
+  assert.equal(origin, 'http://127.0.0.1:8080');
+  const from = '+15555550123';
+  const submit = async (id, boxes) => {
+    const saved = await request('PUT', '/medic/' + id, {
+      _id: id, type: 'data_record', form: 'rj_stock_count', content_type: 'xml',
+      reported_date: Date.now(), from, fields: { boxes },
+    });
+    assert.equal(saved.ok, true);
+  };
+  await submit('studio-at-limit', '5');
+  await submit('studio-below-limit', '4');
+  // The transition feed processes reports in sequence. Wait for the second report.
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const report = await request('GET', '/medic/studio-below-limit');
+    if (report.tasks?.length) {
+      assert.equal(report.tasks.length, 1);
+      assert.equal(report.tasks[0].state, 'pending');
+      assert.equal(report.tasks[0].messages[0].message, 'Check inventory');
+      assert.equal(report.tasks[0].messages[0].to, from);
+      const boundary = await request('GET', '/medic/studio-at-limit');
+      assert.equal(boundary.tasks?.length || 0, 0);
+      console.log('Sentinel queued exactly one local task and respected the threshold.');
+      return;
+    }
+    await delay(1000);
+  }
+  throw new Error('Sentinel did not queue the expected local task.');
+};
+exercise().catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
+JS

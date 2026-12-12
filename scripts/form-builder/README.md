@@ -45,4 +45,4 @@ Keep the exported XML, properties and settings changes in your maintained config
 
 ## Test
 
-`npm run test-form-builder` exercises generation, validation, local HTTP routes, the actual Sentinel conditional alert transition and the review and rollback paths. With Docker Compose, curl, jq and OpenSSL installed, `bash scripts/form-builder/test/instance.sh` also builds a fresh local stack, validates and installs a synthetic form, compares the full settings and rejects a duplicate. The script needs ports 8080 and 8443 free and removes its disposable volumes on exit.
+`npm run test-form-builder` exercises generation, validation, local HTTP routes, the actual Sentinel conditional alert transition and the review and rollback paths. With Docker Compose, curl, jq and OpenSSL installed, `bash scripts/form-builder/test/instance.sh` also builds a fresh local stack, validates and installs a synthetic form, compares the full settings, rejects a duplicate and checks that Sentinel queues a local task only below the threshold. The script needs ports 8080 and 8443 free and removes its disposable volumes on exit.

@@ -1,6 +1,7 @@
 const _ = require('lodash');
 const commonPage = require('@page-objects/default/common/common.wdio.page');
 const utils = require('@utils');
+const { getDoc: getLocalDoc } = require('@utils/cht-db');
 const loginPage = require('@page-objects/default/login/login.wdio.page');
 const sentinelUtils = require('@utils/sentinel');
 const genericForm = require('@page-objects/default/enketo/generic-form.wdio.page');
@@ -12,7 +13,7 @@ const { CONTACT_TYPES } = require('@medic/constants');
 
 /* global window */
 
-describe.skip('Muting', () => {
+describe('Muting', () => {
   const places = placeFactory.generateHierarchy();
   const district = places.get('district_hospital');
   const healthCenter = places.get(CONTACT_TYPES.HEALTH_CENTER);
@@ -80,38 +81,20 @@ describe.skip('Muting', () => {
     },
   };
 
-  const getLastSubmittedReport = () => {
-    return browser.executeAsync(() => {
-      // eslint-disable-next-line no-undef
-      const callback = arguments[arguments.length - 1];
-      const db = window.CHTCore.DB.get();
-      return db
-        .query('medic-client/reports_by_date', { descending: true, limit: 1, include_docs: true })
-        .then(result => callback(result.rows[0].doc))
-        .catch(err => callback(err));
-    });
-  };
-
-  const getLocalDoc = (uuid) => {
-    return browser.executeAsync((uuid) => {
-      // eslint-disable-next-line no-undef
-      const callback = arguments[arguments.length - 1];
-      const db = window.CHTCore.DB.get();
-      return db
-        .get(uuid)
-        .then(doc => callback(doc))
-        .catch(err => callback(err));
-    }, uuid);
-  };
+  const getLastSubmittedReport = () => browser.execute(async () => {
+    const result = await window.CHTCore.DB.get()
+      .query('medic-client/reports_by_date', { descending: true, limit: 1, include_docs: true });
+    return result.rows[0].doc;
+  });
 
   const ensureSync = async (localDoc) => {
     await commonPage.sync();
-    try {
-      const onlineDoc = await utils.getDoc(localDoc._id, localDoc._rev);
-      expect(onlineDoc).excludingEvery('_attachments').to.deep.equal(localDoc);
-    } catch {
-      return utils.delayPromise(() => ensureSync(localDoc), 300);
-    }
+    await browser.waitUntil(async () => {
+      const onlineDoc = await utils.getDoc(localDoc._id, localDoc._rev).catch(() => null);
+      return Boolean(onlineDoc);
+    }, { timeoutMsg: 'The submitted report revision was not replicated' });
+    const onlineDoc = await utils.getDoc(localDoc._id, localDoc._rev);
+    expect(onlineDoc).excludingEvery('_attachments').to.deep.equal(localDoc);
   };
 
   const submitMutingForm = async (contact, form, sync = false) =>  {
@@ -143,8 +126,26 @@ describe.skip('Muting', () => {
     await submitMutingForm(contact, 'unmute_person', sync);
   };
 
-  const restartSentinel = async (sync = false) => {
+  // Updating settings reloads the transition feed. Suspend it only after that reload.
+  let paused = false;
+  const pauseSentinel = async () => {
+    const stopped = await utils.waitForSentinelLogs(true, /Suspending transition processing/);
     await utils.toggleSentinelTransitions();
+    await stopped.promise;
+    paused = true;
+  };
+
+  const resumeSentinel = async () => {
+    if (paused) {
+      const started = await utils.waitForSentinelLogs(true, /Starting transition processing/);
+      await utils.toggleSentinelTransitions();
+      await started.promise;
+      paused = false;
+    }
+  };
+
+  const restartSentinel = async (sync = false) => {
+    await resumeSentinel();
     await sentinelUtils.waitForSentinel();
     await browser.refresh();
     sync && await commonPage.sync();
@@ -158,29 +159,12 @@ describe.skip('Muting', () => {
     expect(doc.muted).to.be.ok;
     expect(doc.muting_history).to.be.undefined;
   };
-  const setBrowserOffline = async () => {
-    await browser.throttle({
-      offline: true,
-      downloadThroughput: 0,
-      uploadThroughput: 0,
-      latency: 0
-    });
-  };
-  const setBrowserOnline = async () => {
-    await browser.throttle({
-      offline: false,
-      downloadThroughput: 1000 * 1000,
-      uploadThroughput: 1000 * 1000,
-      latency: 0
-    });
-  };
-
   before(async () => {
     await utils.saveDocs([district, healthCenter]);
     await formsUtils.uploadForms();
   });
 
-  after( async () => await utils.startSentinel());
+  after(resumeSentinel);
 
   describe('for an online user',  () => {
     before(async () => {
@@ -193,13 +177,14 @@ describe.skip('Muting', () => {
     });
 
     afterEach(async () => {
+      await resumeSentinel();
       await utils.revertDb([district._id, healthCenter._id, /^form:/], true);
     });
 
     it('should not process client-side when muting as an online user', async () => {
       await loginPage.login({username: onlineUser.username, password: onlineUser.password});
-      await utils.toggleSentinelTransitions();
       await utils.updateSettings(settings);
+      await pauseSentinel();
 
       await muteClinic(clinic1);
       await commonPage.waitForLoaders();
@@ -216,42 +201,19 @@ describe.skip('Muting', () => {
 
   describe('for an offline user', () => {
     const updateClientSideMutingSettings = async (settings) => {
-      await setBrowserOffline();
-      await utils.updateSettings(settings);
-      await setBrowserOnline();
-      try {
-        await commonPage.sync();
-      } catch (err) {
-        // sometimes sync happens by itself, on timeout
-        console.error('Error when trying to sync', err);
-        await commonPage.closeReloadModal(true);
-        await commonPage.sync();
-      }
+      await utils.updateSettings(settings, { sync: true, refresh: true });
+      await commonPage.waitForPageLoaded();
+      await pauseSentinel();
     };
 
-    const unmuteContacts = () => {
-      const ids = contacts.map(c => c._id);
-      return browser.executeAsync((ids) => {
-        // eslint-disable-next-line no-undef
-        const callback = arguments[arguments.length - 1];
-        const db = window.CHTCore.DB.get();
-        return db
-          .allDocs({ keys: ids, include_docs: true })
-          .then(result => {
-            const docs = [];
-            result.rows.forEach(row => {
-              if (!row.doc) {
-                return;
-              }
-              delete row.doc.muted;
-              delete row.doc.muting_history;
-              docs.push(row.doc);
-            });
-            return db.bulkDocs(docs);
-          })
-          .then(callback)
-          .catch(callback);
-      }, ids);
+    const unmuteContacts = async () => {
+      const docs = await utils.getDocs(contacts.map(c => c._id));
+      for (const doc of docs) {
+        delete doc.muted;
+        delete doc.muting_history;
+      }
+      await utils.saveDocs(docs);
+      await commonPage.sync();
     };
 
     before(async () => {
@@ -267,18 +229,17 @@ describe.skip('Muting', () => {
     });
 
     afterEach(async () => {
+      await resumeSentinel();
+      await sentinelUtils.waitForSentinel();
       await commonPage.sync();
-      await setBrowserOffline();
-      await utils.revertSettings(true);
       await unmuteContacts();
-      await setBrowserOnline();
+      await utils.revertSettings(true);
     });
 
     it( 'should not process muting client-side if not enabled', async () => {
       const settingsWithDisabled = _.cloneDeep(settings);
       settingsWithDisabled.transitions.muting = { client_side: false };
 
-      await utils.toggleSentinelTransitions();
       await updateClientSideMutingSettings(settingsWithDisabled);
 
       await muteClinic(clinic2, true);
@@ -296,7 +257,6 @@ describe.skip('Muting', () => {
 
     // for simplicity, offline means sentinel is stopped
     it( 'should mute and unmute a person while "offline", with processing in between', async () => {
-      await utils.toggleSentinelTransitions();
       await updateClientSideMutingSettings(settings);
 
       await mutePerson(patient1, true);
@@ -337,7 +297,7 @@ describe.skip('Muting', () => {
       await commonPage.waitForLoaders();
       expectUnmutedNoHistory(await utils.getDoc(clinic1._id));
 
-      await utils.toggleSentinelTransitions();
+      await pauseSentinel();
 
       await unmutePerson(patient1, true);
 
@@ -386,7 +346,6 @@ describe.skip('Muting', () => {
     });
 
     it( 'should mute and unmute a person while "offline", without processing in between', async () => {
-      await utils.toggleSentinelTransitions();
       await updateClientSideMutingSettings(settings);
 
       await mutePerson(patient1, true);
@@ -452,7 +411,6 @@ describe.skip('Muting', () => {
     });
 
     it( 'should mute and unmute a clinic while "offline", with processing in between', async () => {
-      await utils.toggleSentinelTransitions();
       await updateClientSideMutingSettings(settings);
 
       await muteClinic(clinic1, true);
@@ -524,7 +482,7 @@ describe.skip('Muting', () => {
       const patient1ServerMutingDate = updatedPatient1.muted;
       const clinic1ServerMutingDate = updatedClinic1.muted;
 
-      await utils.toggleSentinelTransitions();
+      await pauseSentinel();
 
       await unmuteClinic(clinic1, true);
 
@@ -598,7 +556,6 @@ describe.skip('Muting', () => {
     });
 
     it( 'should mute and unmute a clinic while "offline", without processing in between', async () => {
-      await utils.toggleSentinelTransitions();
       await updateClientSideMutingSettings(settings);
 
       await muteClinic(clinic1, true);
@@ -699,7 +656,6 @@ describe.skip('Muting', () => {
     });
 
     it( 'should mute a clinic and unmute a patient while "offline", without processing in between', async () => {
-      await utils.toggleSentinelTransitions();
       await updateClientSideMutingSettings(settings);
 
       await muteClinic(clinic1, true);
@@ -830,7 +786,6 @@ describe.skip('Muting', () => {
 
     it( 'should handle offline multiple muting/unmuting events gracefully', async () => {
       // this test has value after it ran for at least 100 times
-      await utils.toggleSentinelTransitions();
       await updateClientSideMutingSettings(settings);
       await commonPage.waitForLoaders();
       await muteClinic(clinic1);
@@ -839,7 +794,7 @@ describe.skip('Muting', () => {
       await unmutePerson(patient1);
       await muteClinic(clinic1);
       await unmuteClinic(clinic1);
-      await mutePerson(patient1);
+      await mutePerson(patient1, true);
 
       let updatePatient1 = await utils.getDoc(patient1._id);
       await commonPage.waitForLoaders();
@@ -855,7 +810,7 @@ describe.skip('Muting', () => {
       expect(updatedClinic.muting_history.server_side).to.deep.equal({ muted: false });
       expect(updatedClinic.muting_history.client_side.length).to.equal(4);
 
-      await utils.startSentinel();
+      await resumeSentinel();
       const reportIds = updatePatient1.muting_history.client_side.map(event => event.report_id);
       await sentinelUtils.waitForSentinel(reportIds);
 
@@ -889,7 +844,6 @@ describe.skip('Muting', () => {
         ],
       };
 
-      await utils.toggleSentinelTransitions();
       await updateClientSideMutingSettings(settingsWithValidations);
 
       await mutePerson(patient1);
@@ -905,7 +859,8 @@ describe.skip('Muting', () => {
       expect(report.tasks).to.be.undefined;
       expect(report.client_side_transitions).to.be.undefined;
 
-      await utils.startSentinel();
+      await ensureSync(report);
+      await resumeSentinel();
       await sentinelUtils.waitForSentinel(report._id);
 
       updatedPatient1 = await utils.getDoc(patient1._id);
@@ -918,7 +873,6 @@ describe.skip('Muting', () => {
     });
 
     it( 'should work with composite forms', async () => {
-      await utils.toggleSentinelTransitions();
       await updateClientSideMutingSettings(settings);
 
       await commonPage.goToPeople(healthCenter._id);
@@ -952,7 +906,8 @@ describe.skip('Muting', () => {
       expect(mutingReport.client_side_transitions.muting).to.equal(true);
       expect(mainReport.client_side_transitions).to.be.undefined;
 
-      await utils.startSentinel();
+      await ensureSync(mutingReport);
+      await resumeSentinel();
       await sentinelUtils.waitForSentinel([mutingReport._id, newClinic._id, newPerson._id]);
 
       const updatedNewClinic = await utils.getDoc(newClinic._id);

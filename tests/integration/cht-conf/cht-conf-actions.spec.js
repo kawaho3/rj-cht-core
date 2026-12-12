@@ -59,7 +59,7 @@ describe('cht-conf actions tests', () => {
         console.error(error);
       }
     });
-    expect(branding.title).to.equal('Community Health Toolkit');
+    expect(branding.title).to.equal('RJ CHT Core');
   });
 
   it('should upload forms', async () => {

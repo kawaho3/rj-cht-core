@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<h:html xmlns="http://www.w3.org/2002/xforms" xmlns:h="http://www.w3.org/1999/xhtml"
+        xmlns:jr="http://openrosa.org/javarosa">
+  <h:head>
+    <h:title>Record follow-up outcome</h:title>
+    <model>
+      <instance>
+        <data id="outpatient_outcome" version="1">
+          <inputs>
+            <source>user</source>
+            <contact><_id/></contact>
+            <source_id/>
+          </inputs>
+          <patient_uuid tag="hidden"/>
+          <appointment_id tag="hidden"/>
+          <outcome/>
+          <meta tag="hidden"><instanceID/></meta>
+        </data>
+      </instance>
+      <bind nodeset="/data/inputs" relevant="./source = 'user'"/>
+      <bind nodeset="/data/patient_uuid" type="string" calculate="../inputs/contact/_id"/>
+      <bind nodeset="/data/appointment_id" type="string" calculate="../inputs/source_id"/>
+      <bind nodeset="/data/outcome" type="string" required="true()"
+            constraint="/data/appointment_id != '' and /data/patient_uuid != ''"
+            jr:constraintMsg="Open this form from a patient's follow-up task."/>
+      <bind nodeset="/data/meta/instanceID" type="string" readonly="true()" jr:preload="uid"/>
+    </model>
+  </h:head>
+  <h:body>
+    <select1 ref="/data/outcome">
+      <label>Appointment outcome</label>
+      <item><label>Completed</label><value>completed</value></item>
+      <item><label>Cancelled</label><value>cancelled</value></item>
+    </select1>
+  </h:body>
+</h:html>

@@ -29,6 +29,7 @@ import { TranslatePipe } from '@ngx-translate/core';
 import { LineagePipe, TitlePipe } from '@mm-pipes/message.pipe';
 import { RelativeDatePipe, StatePipe } from '@mm-pipes/date.pipe';
 import { FormIconPipe } from '@mm-pipes/form-icon.pipe';
+import { ReportPdfComponent } from './report-pdf.component';
 
 @Component({
   templateUrl: './reports-content.component.html',
@@ -47,7 +48,8 @@ import { FormIconPipe } from '@mm-pipes/form-icon.pipe';
     RelativeDatePipe,
     StatePipe,
     TitlePipe,
-    FormIconPipe
+    FormIconPipe,
+    ReportPdfComponent
   ]
 })
 export class ReportsContentComponent implements OnInit, OnDestroy {

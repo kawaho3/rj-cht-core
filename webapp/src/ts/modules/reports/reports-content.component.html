@@ -59,6 +59,11 @@
       </div>
 
       <div class="details" *ngIf="selection.expanded">
+        <mm-report-pdf
+          *ngIf="!selectMode && selection.formatted?.form"
+          [report]="selection.formatted"
+          [title]="summaries[$index] | title:forms">
+        </mm-report-pdf>
         <ul>
           <ng-container *ngIf="selection.formatted?.form">
             <li

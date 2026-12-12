@@ -59,7 +59,7 @@ describe('Enketo service', () => {
   beforeEach(() => {
     enketoInit = sinon.stub();
     dbGetAttachment = sinon.stub();
-    createObjectURL = sinon.stub();
+    createObjectURL = sinon.stub(window.URL, 'createObjectURL');
     TranslateFrom = sinon.stub();
     form = {
       validate: sinon.stub(),
@@ -80,7 +80,6 @@ describe('Enketo service', () => {
     EnketoForm = sinon.stub();
     EnketoPrepopulationData = sinon.stub();
     window.EnketoForm = EnketoForm;
-    window.URL.createObjectURL = createObjectURL;
     EnketoForm.returns(form);
     translateService = {
       instant: sinon.stub().returnsArg(0),

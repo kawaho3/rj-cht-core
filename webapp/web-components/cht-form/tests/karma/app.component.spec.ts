@@ -967,6 +967,94 @@ describe('AppComponent', () => {
       });
     });
 
+    it('previews line breaks as spaces for one line and preserves them in notes', () => {
+      setup('en-IN');
+      click('.dictate');
+      recognize('Blue\r\nGreen\nYellow');
+      expect(find('.voice-entry output').textContent).to.equal('Blue Green Yellow');
+      click('.apply');
+      expect(field.value).to.equal('Blue Green Yellow');
+
+      const notes = find('textarea');
+      notes.focus();
+      fixture.detectChanges();
+      click('.dictate');
+      recognize('Blue\r\nGreen\rYellow');
+      expect(find('.voice-entry output').textContent).to.equal('Blue\nGreen\nYellow');
+      click('.apply');
+      expect(notes.value).to.equal('Blue\nGreen\nYellow');
+    });
+
+    it('keeps typed numbers when Enketo would round, overflow or underflow the transcript', () => {
+      setup('hi-IN');
+      for (const [type, spoken] of [
+        ['int', '९००७१९९२५४७४०९९३'],
+        ['decimal', '०.१२३४५६७८९०१२३४५६७८९'],
+        ['decimal', '0.' + '0'.repeat(330) + '1'],
+        ['int', '9'.repeat(310)],
+      ]) {
+        const number = find(`[data-type-xml="${type}"]`);
+        number.value = '7';
+        number.focus();
+        fixture.detectChanges();
+        click('.dictate');
+        recognize(spoken);
+        expect(find('.voice-entry .apply'), spoken).to.be.null;
+        expect(number.value).to.equal('7');
+      }
+    });
+
+    it('previews the numeric value Enketo will store, including very small decimals', () => {
+      setup('hi-IN');
+      const number = find('[data-type-xml="decimal"]');
+      for (const [spoken, value] of [['-००३.५००', '-3.5'], ['0.0000001', '1e-7'], ['-0.00', '0']]) {
+        number.focus();
+        fixture.detectChanges();
+        click('.dictate');
+        recognize(spoken);
+        expect(find('.voice-entry output').textContent).to.equal(value);
+        click('.apply');
+        expect(number.value).to.equal(value);
+        number.blur();
+      }
+    });
+
+    it('aborts on a hidden tab and ignores late results until the user starts again', () => {
+      const Recognition = setup('en-IN');
+      let hidden = false;
+      sinon.stub(document, 'hidden').get(() => hidden);
+      click('.dictate');
+      const first = session;
+      hidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      fixture.detectChanges();
+      expect(first.abort.calledOnce).to.be.true;
+      click('.dictate');
+      expect(Recognition.calledOnce).to.be.true;
+
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      recognize('Late answer', true, first);
+      expect(Recognition.calledOnce).to.be.true;
+      expect(find('.voice-entry output')).to.be.null;
+      expect(field.value).to.equal('Typed');
+      click('.dictate');
+      expect(Recognition.calledTwice).to.be.true;
+    });
+
+    it('discards an unconfirmed answer when the document becomes hidden', () => {
+      setup('hi-IN');
+      click('.dictate');
+      recognize('कल सुबह');
+      expect(find('.voice-entry output').textContent).to.equal('कल सुबह');
+      sinon.stub(document, 'hidden').get(() => true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      fixture.detectChanges();
+      expect(find('.voice-entry output')).to.be.null;
+      expect(find('.voice-entry .apply')).to.be.null;
+      expect(field.value).to.equal('Typed');
+    });
+
     it('recovers from microphone errors, empty results, and overlong transcripts', () => {
       const Recognition = setup('en-IN');
       Recognition.onFirstCall().throws(new Error('Unavailable'));

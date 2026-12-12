@@ -44,16 +44,32 @@ const FIELDS = [
   'input[type="number"][data-type-xml="decimal"]'
 ].join(',');
 
-const formatAnswer = (field: Field, transcript: string) => {
-  const value = transcript.trim();
-  if (field.type !== 'number') {
-    return field.maxLength >= 0 && value.length > field.maxLength ? '' : value;
-  }
+// Compare decimal digits without grouping or exponent notation, even for very small values.
+const decimalFormat = new Intl.NumberFormat('en-US', { useGrouping: false, maximumSignificantDigits: 21 });
 
+const formatNumber = (value: string, integer: boolean) => {
   // Reject ambiguous quantities instead of guessing a number or stripping units.
   const digits = value.replace(/[०-९]/g, digit => String(digit.charCodeAt(0) - '०'.charCodeAt(0)));
-  const pattern = field.dataset.typeXml === 'int' ? /^-?\d+$/ : /^-?\d+(\.\d+)?$/;
-  return pattern.test(digits) && Number.isFinite(Number(digits)) ? digits : '';
+  const pattern = integer ? /^-?\d+$/ : /^-?\d+(\.\d+)?$/;
+  const number = Number(digits);
+  if (!pattern.test(digits) || !Number.isFinite(number)) {
+    return '';
+  }
+
+  // Enketo stores String(Number(value)). Allow redundant zeros but never silently round an answer.
+  const [whole, fraction = ''] = digits.split('.');
+  const normalized = [whole.replace(/^(-?)0+(?=\d)/, '$1'), fraction.replace(/0+$/, '')].filter(Boolean).join('.');
+  return decimalFormat.format(number) === normalized ? String(number) : '';
+};
+
+const formatAnswer = (field: Field, transcript: string) => {
+  const value = transcript.trim();
+  if (field.type === 'number') {
+    return formatNumber(value, field.dataset.typeXml === 'int');
+  }
+
+  const text = value.replace(/\r\n?|\n/g, field instanceof HTMLTextAreaElement ? '\n' : ' ');
+  return field.maxLength >= 0 && text.length > field.maxLength ? '' : text;
 };
 
 @Directive({
@@ -128,6 +144,9 @@ export class VoiceEntryDirective implements OnDestroy {
     }
 
     this.discard();
+    if (field.ownerDocument.hidden) {
+      return;
+    }
     this.original = field.value;
     try {
       const session = new this.Recognition();
@@ -173,6 +192,13 @@ export class VoiceEntryDirective implements OnDestroy {
     session?.abort();
     this.preview = this.original = '';
     this.state.set('ready');
+  }
+
+  @HostListener('document:visibilitychange')
+  onVisibilityChange() {
+    if (this.container.nativeElement.ownerDocument.hidden) {
+      this.discard();
+    }
   }
 
   @HostListener('window:pagehide')

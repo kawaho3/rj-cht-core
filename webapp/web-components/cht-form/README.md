@@ -69,12 +69,16 @@ document.getElementById('myform').voiceLanguage = 'en-IN';
 Focus a text, multiline text, integer or decimal question. Choose English (India) or हिन्दी, then press
 **Dictate** to start one recognition attempt. Focusing a field alone never starts the microphone.
 Review the preview and press **Use this answer** to replace the current field or **Discard** to keep it.
-Typing, changing fields or leaving the page cancels the pending answer. Submitting only includes confirmed
-values and manual edits. Setting `voiceLanguage` to `undefined` disables dictation again.
+Typing, changing fields, switching tabs or leaving the page cancels the pending answer. Returning to the tab
+never restarts the microphone. Press **Dictate** again to start a new attempt. Submitting only includes
+confirmed values and manual edits. Setting `voiceLanguage` to `undefined` disables dictation again.
+
+The preview shows line breaks as spaces in single-line fields and keeps them in multiline fields.
 
 Numeric fields accept digits, including Devanagari digits, with an optional minus sign and a decimal point for
-decimals. For example, `३.५` previews as `3.5`. Spellings such as “three” and quantities with units require manual
-entry. The usual Enketo validation rules still apply.
+decimals. The preview uses the number Enketo will save. For example, `००३.५००` previews as `3.5`.
+If conversion would lose precision, dictation leaves the field unchanged. Spellings such as “three” and
+quantities with units require manual entry. The usual Enketo validation rules still apply.
 
 The browser supplies speech recognition and may send audio to an external service. Only enable it where that
 processing is appropriate. Use synthetic data for testing. The component does not store audio or log transcripts.

@@ -16,6 +16,8 @@
     "./shared-libs/*"
   ],
   "scripts": {
+    "form-builder": "node scripts/form-builder",
+    "test-form-builder": "mocha scripts/form-builder/test/*.spec.js",
     "postinstall": "patch-package",
     "prepare": "husky",
     "-- DEV BUILD SCRIPTS": "-----------------------------------------------------------------------------------------------",

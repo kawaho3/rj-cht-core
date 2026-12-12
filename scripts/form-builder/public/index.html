@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Form studio · RJ CHT Core</title>
+  <link rel="stylesheet" href="studio.css">
+  <script src="studio.js" defer></script>
+</head>
+<body>
+  <header><nav><strong><span class="mark" aria-hidden="true">+</span> RJ CHT Core</strong><span>Local workspace</span></nav></header>
+  <main>
+    <h1>Form studio</h1>
+    <p>Design a report and a Sentinel alert. Use sample wording and leave patient details out.</p>
+    <div class="columns">
+      <section>
+        <div class="row"><h2><span>1</span> Draft</h2><button id="sample" class="link">Load example</button></div>
+        <label for="draft">Describe your form</label>
+        <textarea id="draft" autocomplete="off" spellcheck="false" rows="10" maxlength="4096" aria-describedby="help">Create a Home visit form.
+Ask for Visit date as a required date.
+Ask for People present as an integer.
+Ask for Follow up as a required yes/no.
+If Follow up is yes, send "Please schedule a follow-up visit." to the reporter.</textarea>
+        <p id="help" class="small">Write one instruction per line. Edits clear your review.</p>
+        <details>
+          <summary>Supported wording</summary>
+          <p>Start with “Create a … form.” Add 1–20 questions using “Ask for”, “Collect” or “Record” followed by a label, “as a”, required or optional, and text, integer, decimal, date or yes/no.</p>
+          <p>Finish with one rule for yes/no or a number. Use “at least”, “at most”, “greater than”, “less than” or “equal to”.</p>
+          <code>If People present is at least 5, send "Check supplies" to the reporter.</code>
+        </details>
+        <div class="actions">
+          <button id="preview">Validate and preview</button>
+          <button class="secondary" id="assist" hidden>Suggest wording with AI</button>
+        </div>
+        <p id="model" class="small">The editor uses local rules. No model or account is required.</p>
+        <p id="error" role="alert"></p>
+      </section>
+      <section>
+        <div class="row"><h2><span>2</span> Review</h2><small id="state" role="status">Awaiting draft</small></div>
+        <p id="empty">Validate the draft to inspect the questions, alert recipient and exact configuration.</p>
+        <div id="result" hidden>
+          <h3 id="title"></h3>
+          <div id="questions"></div>
+          <div class="alert">
+            <strong>Sentinel • Reporting unit</strong>
+            <p id="rule"></p>
+            <small>Enables conditional alerts. A match can queue an SMS to the reporter.</small>
+          </div>
+          <details><summary>View XForm</summary><pre id="xml"></pre></details>
+          <details><summary>View form properties and Sentinel settings</summary><pre id="settings"></pre></details>
+          <label class="check"><input type="checkbox" id="review"> I reviewed the questions, rule, recipient and message.</label>
+          <button id="export" disabled>Export reviewed JSON</button>
+          <p class="small">Export saves a file. Installation requires a separate administrator review in the terminal.</p>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

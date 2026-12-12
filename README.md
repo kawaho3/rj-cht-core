@@ -9,6 +9,10 @@ RJ CHT Core is a standalone distribution of the Core Framework of the [Community
 
 For the latest changes and release announcements see the [release notes](./release-notes). The CHT version support matrix (including older app versions) can be found [in the CHT docs](https://docs.communityhealthtoolkit.org/releases/#supported-versions).
 
+## Design a form
+
+Run `npm run form-builder` after `npm ci` to open [Form studio](scripts/form-builder/README.md). Draft a report and a Sentinel alert, preview them locally and export a reviewed configuration for a separate administrator installation.
+
 ## Overview
 
 The CHT's Core Framework is a software architecture that makes it faster to build full-featured, scalable digital health apps that equip health workers to provide better care in their communities. To learn more about building an application with the Core Framework, visit the guide for [building community health apps](https://docs.communityhealthtoolkit.org/building/).

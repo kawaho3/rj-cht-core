@@ -65,6 +65,10 @@ secrets:
     file: ${RJ_BUILD_CA}
 ```
 
+### Outpatient follow-up template
+
+Use the [outpatient follow-up template](config/outpatient-followup/README.md) to provision a fresh instance with its own branding, clinic-scoped coordinator role, and appointment workflow.
+
 ### Load the default CHT configuration
 
 The image includes the default configuration archive for initial setup. To upload the checked-in configuration again, install the CLI from the root lockfile with `npm ci`. Enter the CouchDB username and password when prompted.
@@ -82,10 +86,6 @@ unset cht_user cht_password
 ```
 
 Stop the stack with `docker compose -f docker-compose.local.yml down`. Add `--volumes` to discard the local databases and certificate when working with disposable test data.
-
-### Outpatient follow-up template
-
-Use the [outpatient follow-up template](config/outpatient-followup/README.md) to provision a fresh instance with its own branding, clinic-scoped coordinator role, and appointment workflow.
 
 ## Using the Core Framework
 

@@ -66,17 +66,30 @@ describe('Outpatient follow-up template', () => {
     assert.equal(task.actions[0].content.contact._id, patient._id);
   });
 
-  it('resolves only the linked appointment when there are multiple appointments', async () => {
+  it('completes or withdraws only the linked task for the corresponding outcome', async () => {
     const otherAppointment = { ...appointment, _id: 'other-synthetic-appointment' };
 
     for (const status of ['completed', 'cancelled']) {
       const savedOutcome = { ...outcome, fields: { ...outcome.fields, outcome: status } };
       const { tasks } = await rulesEmitter.getEmissionsFor([patient], [appointment, otherAppointment, savedOutcome]);
 
-      assert.equal(tasks.length, 2);
-      assert.equal(tasks.find(task => task.actions[0].content.source_id === appointment._id).resolved, true);
+      const linked = tasks.find(task => task.actions[0].content.source_id === appointment._id);
+      if (status === 'cancelled') {
+        assert.ok(!linked || linked.deleted);
+      } else {
+        assert.equal(linked.resolved, true);
+      }
       assert.equal(tasks.find(task => task.actions[0].content.source_id === otherAppointment._id).resolved, false);
     }
+  });
+
+  it('ignores another patient, invalid outcomes and pending visits', async () => {
+    const mismatched = { ...outcome, fields: { ...outcome.fields, patient_uuid: 'other' } };
+    const invalid = { ...outcome, errors: [{ code: 'invalid' }] };
+    const pending = { ...outcome, fields: { ...outcome.fields, outcome: 'pending' } };
+    const { tasks } = await rulesEmitter.getEmissionsFor([patient], [appointment, mismatched, invalid, pending]);
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0].resolved, false);
   });
 
   it('ignores an outcome that predates the appointment report', async () => {
@@ -85,5 +98,37 @@ describe('Outpatient follow-up template', () => {
 
     assert.equal(tasks.length, 1);
     assert.equal(tasks[0].resolved, false);
+  });
+});
+
+describe('Outpatient first boot', () => {
+  afterEach(() => sinon.restore());
+
+  it('installs on an empty database and preserves local changes on restart', async () => {
+    const PouchDB = require('pouchdb').plugin(require('pouchdb-adapter-memory'));
+    const db = require('../../../api/src/db');
+    const install = require('../../../api/src/upload-default-docs');
+    const store = new PouchDB('outpatient-install', { adapter: 'memory' });
+    try {
+      for (const method of ['get', 'put', 'bulkDocs']) {
+        sinon.stub(db.medic, method).callsFake((...args) => store[method](...args));
+      }
+      await install.run();
+      const { settings } = await store.get('settings');
+      assert.equal(settings.roles.outpatient_coordinator.offline, true);
+      assert.deepEqual(settings.permissions.can_create_records, ['outpatient_coordinator']);
+      for (const form of [appointmentForm, outcomeForm]) {
+        const xml = await store.getAttachment(form._id, 'xml');
+        assert.ok(xml.toString().includes(form.internalId));
+      }
+      const title = await store.get('branding');
+      assert.equal(title.title, 'Outpatient Follow-up');
+      await store.put({ ...title, title: 'Local clinic' });
+      await install.run();
+      assert.equal((await store.get('branding')).title, 'Local clinic');
+      assert.equal(db.medic.bulkDocs.callCount, 1);
+    } finally {
+      await store.destroy();
+    }
   });
 });

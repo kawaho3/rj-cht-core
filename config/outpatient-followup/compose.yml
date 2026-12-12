@@ -1,5 +1,18 @@
 services:
+  haproxy:
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS --max-time 3 -u "$$COUCHDB_USER:$$COUCHDB_PASSWORD"
+          http://127.0.0.1:5984/_up >/dev/null
+      interval: 5s
+      timeout: 4s
+      retries: 40
   api:
+    depends_on:
+      haproxy:
+        condition: service_healthy
     image: rj-cht-core/api:outpatient-followup
     build:
       args:

@@ -1,6 +1,6 @@
 # Outpatient follow-up template
 
-This template provides a clinic-scoped, offline **Outpatient coordinator** role. A coordinator schedules a follow-up from a patient record. The task becomes available one day before the appointment and remains available through seven days after it. Recording **Completed** or **Cancelled** through the task resolves that appointment's task.
+This template provides a clinic-scoped, offline **Outpatient coordinator** role. A coordinator schedules a follow-up from a patient record. The task becomes available one day before the appointment and remains available through seven days after it. Recording **Completed** resolves the appointment task. **Cancelled** withdraws it without recording a completed visit.
 
 ## Start on a fresh instance
 
@@ -49,7 +49,11 @@ To build the configuration archive and run its focused tests against synthetic r
 
 ```bash
 CHT_CONFIG_PACK=outpatient-followup ./scripts/build/build-config.sh
-./node_modules/.bin/mocha config/outpatient-followup/test/pack.spec.js
+UNIT_TEST_ENV=1 COUCH_URL=http://admin:pass@localhost:5984/medic-test ./node_modules/.bin/mocha config/outpatient-followup/test/pack.spec.js
 ```
 
 Stop the instance with `docker compose -p rj-outpatient -f docker-compose.local.yml -f config/outpatient-followup/compose.yml down`. Add `--volumes` to also delete the sample database and local certificate.
+
+### Check first boot
+
+Run `./config/outpatient-followup/test/first-boot.sh` on a Docker host with ports 8080 and 8443 free. It creates a randomly named, disposable Compose project, builds the checked-in images, verifies the API and Sentinel route through HAProxy, and checks the deployed role, branding and both form attachments before and after a restart. It removes only its own volumes on exit. The focused tests above also exercise the API installer against an empty in-memory database.

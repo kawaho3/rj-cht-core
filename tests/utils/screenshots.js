@@ -10,6 +10,7 @@
  * `sharp` to resize the image to match the desired viewport size. This ensures
  * that our screenshots accurately represent the mobile view of the application.
  */
+/* global window */
 const sharp = require('sharp');
 
 const MOBILE_WINDOW_WIDTH = 768;
@@ -20,7 +21,7 @@ const DESKTOP_WINDOW_HEIGHT = 1024;
 const HIGH_DENSITY_DISPLAY_2X = 2;
 
 const isMobile = async () => {
-  const { width } = await browser.getWindowSize();
+  const width = await browser.execute(() => window.innerWidth);
   return width < MOBILE_WINDOW_WIDTH;
 };
 
@@ -28,21 +29,11 @@ const resizeWindowForScreenshots = async (isMobileSuite = null) => {
   // Use explicit suite parameter if provided, otherwise fall back to window size detection
   const shouldUseMobile = isMobileSuite !== null ? isMobileSuite : await isMobile();
   
-  if (shouldUseMobile) {
-    return await browser.emulateDevice({
-      viewport: {
-        width: MOBILE_VIEWPORT_WIDTH,
-        height: MOBILE_VIEWPORT_HEIGHT,
-        isMobile: true,
-        hasTouch: true,
-      },
-      userAgent: 'Mozilla/5.0 (Linux; Android 11; Pixel 4) ' +
-      'AppleWebKit/537.36 (KHTML, like Gecko) ' +
-      'Chrome/92.0.4515.159 Mobile Safari/537.36'
-    });
-  }
-
-  return await browser.setWindowSize(DESKTOP_WINDOW_WIDTH, DESKTOP_WINDOW_HEIGHT);
+  await browser.setViewport({
+    width: shouldUseMobile ? MOBILE_VIEWPORT_WIDTH : DESKTOP_WINDOW_WIDTH,
+    height: shouldUseMobile ? MOBILE_VIEWPORT_HEIGHT : DESKTOP_WINDOW_HEIGHT,
+    devicePixelRatio: shouldUseMobile ? HIGH_DENSITY_DISPLAY_2X : 1,
+  });
 };
 
 const generateScreenshot = async (scenario, step) => {

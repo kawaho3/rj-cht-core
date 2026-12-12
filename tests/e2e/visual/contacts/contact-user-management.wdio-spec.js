@@ -38,6 +38,12 @@ describe('Contact and User Management', () => {
     useRealNames: true,
   });
 
+  // The factory randomizes names. Choose people by the reports generated for them.
+  const family = docs.clinics[0];
+  const parent = family.contact;
+  const childId = docs.reports.find(report => report.form === 'immunization_visit').fields.inputs.contact._id;
+  const other = docs.clinics[1].contact;
+
   before(async () => {
     await utils.saveDocs([...docs.places, ...docs.clinics, ...docs.persons, ...docs.reports]);
     await utils.createUsers([docs.user]);
@@ -61,15 +67,15 @@ describe('Contact and User Management', () => {
       await commonPage.goToPeople();
       expect(await commonPage.isPeopleListPresent()).to.be.true;
       await generateScreenshot('people', 'list');
-      await searchPage.performSearch('Beatrice');
+      await searchPage.performSearch(parent.name.split(' ')[0]);
       await generateScreenshot('people', 'search');
       await searchPage.clearSearch();
-      await contactPage.selectLHSRowByText('Beatrice Bass Family');
+      await contactPage.selectLHSRowByText(family.name);
       await searchPage.clearSearch();
       await generateScreenshot('people', 'profile-family');
       await commonPage.goToBase();
       await commonPage.goToPeople();
-      await contactPage.selectLHSRowByText('Beatrice Bass');
+      await contactPage.selectLHSRowByText(parent.name);
       await generateScreenshot('people', 'profile-person');
     });
 
@@ -79,12 +85,12 @@ describe('Contact and User Management', () => {
       }
       await commonPage.goToPeople();
       expect(await commonPage.isPeopleListPresent()).to.be.true;
-      await contactPage.selectLHSRowByText('Beatrice Bass');
+      await contactPage.selectLHSRowByText(parent.name);
       await contactPage.pregnancyCardSelectors.pregnancyCard().scrollIntoView();
       await generateScreenshot('people', 'condition-card-active-pregnancy');
       await commonPage.goToBase();
       await commonPage.goToPeople();
-      await contactPage.selectLHSRowByText('John Bass');
+      await commonPage.goToPeople(childId);
       await contactPage.inmunizationCardSelectors.inmunizationCard().scrollIntoView();
       await generateScreenshot('people', 'condition-card-inmunization');
     });
@@ -139,7 +145,7 @@ describe('Contact and User Management', () => {
       await commonPage.waitForPageLoaded();
       await commonPage.goToPeople();
       expect(await commonPage.isPeopleListPresent()).to.be.true;
-      await contactPage.selectLHSRowByText('Dana Dearborn');
+      await contactPage.selectLHSRowByText(other.name);
       await commonPage.clickFastActionFAB({ waitForList: false });
       await generateScreenshot('people', 'care-guides');
     });

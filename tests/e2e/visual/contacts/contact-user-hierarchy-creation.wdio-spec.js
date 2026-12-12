@@ -64,6 +64,8 @@ describe('Creating and editing contacts and users', () => {
     await genericForm.submitForm({ waitForPageLoaded: false });
     await contactPage.waitForContactLoaded();
     await commonPage.hideSnackbar();
+    const area = await utils.getDoc(await contactPage.getCurrentContactId());
+    expect(area.name).to.include('Jane Doe');
     await generateScreenshot('new-chw-area', 'created-chw-area');
 
     //create chw supervisor
@@ -106,7 +108,7 @@ describe('Creating and editing contacts and users', () => {
       username: 'Janet',
       fullname: '',
       role: 'chw',
-      places: `Jane Doe's Area`,
+      places: area.name,
       contact: 'John Doe',
       password: 'Secret_1'
     });

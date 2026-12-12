@@ -157,6 +157,10 @@ jobs:
           docker tag public.ecr.aws/docker/library/registry:2 registry:2
 
       - uses: nolar/setup-k3d-k3s@62c9d1bd2bc843275c85d2e7dcd696edc1160eee  # v1
+        with:
+          # Tests create their own cluster and registry. A channel avoids unauthenticated release-list requests.
+          channel: stable
+          skip-creation: true
       - uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2  # v5.0.0
       - uses: azure/setup-kubectl@829323503d1be3d00ca8346e5391ca0b07a9ab0d  # v5.1.0
       - name: Run tests
@@ -211,6 +215,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
+      NGINX_HTTP_PORT: '18080'
+      NGINX_HTTPS_PORT: '18443'
       CHROME_VERSION: ${{ matrix.chrome-version }}
       JOB_NAME: ${{ matrix.cmd }}-${{ matrix.suite || '' }}${{ matrix.chrome-version == '107' && '-minimum-browser' || '' }}
 

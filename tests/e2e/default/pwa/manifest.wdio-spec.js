@@ -7,7 +7,7 @@ const { DOC_IDS } = require('@medic/constants');
 describe('manifest.json', () => {
   const DEFAULT_MANIFEST = {
     start_url: './',
-    name: 'CHT',
+    name: 'RJ CHT Core',
     display: 'standalone',
     background_color: '#323232',
     theme_color: '#323232',

@@ -287,6 +287,8 @@ describe('sentinel processes archive jobs', () => {
     }));
     await utils.saveDocs(bulkDocs);
     const ids = bulkDocs.map(d => d._id);
+    // Let the change feed finish writing info docs before purging the same reports.
+    await waitForInfoDocs(ids);
 
     const { jobs } = await postCsv(ids.join('\n'));
     expect(jobs).to.have.lengthOf(1);

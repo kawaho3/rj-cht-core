@@ -8,6 +8,7 @@ describe('Overdue follow-up recall', () => {
     _id: 'appointment-1',
     type: 'data_record',
     form: 'appointment',
+    reported_date: 100,
     fields: { appointment_date: '2026-12-06', patient_uuid: 'patient-1' },
   };
   const patient = { _id: 'patient-1', type: 'person', phone: '+12025550101', followup_recall_opt_in: true };
@@ -38,7 +39,7 @@ describe('Overdue follow-up recall', () => {
     queue = new Map();
     sinon.stub(date, 'getDate').returns(new Date('2026-12-09T18:00:00Z'));
     sinon.stub(db.medic, 'query').callsFake((_view, options) => Promise.resolve({
-      rows: options.key ? [] : [{ id: appointment._id, doc: appointment }],
+      rows: options.startkey[0] === 'outcome' ? [] : [{ id: appointment._id, doc: appointment }],
     }));
     sinon.stub(db.medic, 'get').withArgs(appointment._id).resolves(appointment);
     db.medic.get.withArgs(patient._id).resolves(patient);
@@ -95,11 +96,13 @@ describe('Overdue follow-up recall', () => {
     date.getDate.returns(new Date('2026-12-09T18:00:00Z'));
     db.medic.get.withArgs(patient._id).resolves({ ...patient, followup_recall_opt_in: false });
     await recall.execute(isSendable);
-    expect(db.medic.query.calledWithMatch('medic/followup_recall', { key: sinon.match.array })).to.equal(false);
+    expect(db.medic.query.args.some(([, options]) => options.startkey[0] === 'outcome')).to.equal(false);
 
     db.medic.get.withArgs(patient._id).resolves(patient);
     const outcomeKey = ['outcome', 'outcome', appointment._id, patient._id];
-    db.medic.query.withArgs('medic/followup_recall', { key: outcomeKey, limit: 1 })
+    db.medic.query.withArgs('medic/followup_recall', {
+      startkey: [...outcomeKey, appointment.reported_date], endkey: [...outcomeKey, {}], limit: 1,
+    })
       .resolves({ rows: [{ id: 'outcome-1' }] });
     await recall.execute(isSendable);
     expect(db.medic.put.called).to.equal(false);
@@ -109,6 +112,44 @@ describe('Overdue follow-up recall', () => {
     db.medic.put.rejects({ status: 409 });
     await recall.execute(isSendable);
     expect(db.medic.put.firstCall.args[0]._id).to.equal(expectedId);
+  });
+
+  it('only indexes dated terminal outcomes and skips invalid reports', () => {
+    const fs = require('fs');
+    const vm = require('vm');
+    const file = require.resolve('../../../../../ddocs/medic-db/medic/views/followup_recall/map.js');
+    const emit = sinon.spy();
+    const map = vm.runInNewContext('(' + fs.readFileSync(file, 'utf8') + ')', { emit });
+    const fields = { appointment_id: appointment._id, patient_uuid: patient._id };
+    const doc = { type: 'data_record', form: 'outcome', reported_date: 123 };
+    for (const outcome of ['pending', 'completed', 'cancelled']) {
+      map({ ...doc, fields: { ...fields, outcome } });
+    }
+    map({ ...doc, fields: { ...fields, outcome: 'completed' }, errors: [{ code: 'invalid' }] });
+    map({ ...doc, fields: { ...fields, outcome: 'completed' }, reported_date: undefined });
+    expect(emit.callCount).to.equal(2);
+    expect(emit.firstCall.args[0]).to.deep.equal(['outcome', 'outcome', appointment._id, patient._id, 123]);
+  });
+
+  it('rejects changed, additional or malformed recipients even when the patient still consents', async () => {
+    await recall.execute(isSendable);
+    const queued = queue.get(expectedId);
+    const task = queued.tasks[0];
+    const message = task.messages[0];
+    message.to = '+1 (202) 555-0101';
+    expect(await recall.canDeliver(queued)).to.equal(true);
+    task.state = 'forwarded-to-gateway';
+    message.to = '+12025550199';
+    expect(await recall.canDeliver(queued)).to.equal(false);
+    message.to = patient.phone;
+    task.messages.push({ ...message, to: '+12025550199' });
+    expect(await recall.canDeliver(queued)).to.equal(false);
+    task.messages.pop();
+    queued.scheduled_tasks = [{ state: 'pending', messages: [{ ...message }] }];
+    expect(await recall.canDeliver(queued)).to.equal(false);
+    queued.scheduled_tasks = [];
+    message.to = 'invalid';
+    expect(await recall.canDeliver(queued)).to.equal(false);
   });
 
   it('rechecks the appointment, consent and destination before gateway handoff', async () => {
@@ -123,7 +164,9 @@ describe('Overdue follow-up recall', () => {
 
     db.medic.get.withArgs(patient._id).resolves(patient);
     const outcomeKey = ['outcome', 'outcome', appointment._id, patient._id];
-    db.medic.query.withArgs('medic/followup_recall', { key: outcomeKey, limit: 1 })
+    db.medic.query.withArgs('medic/followup_recall', {
+      startkey: [...outcomeKey, appointment.reported_date], endkey: [...outcomeKey, {}], limit: 1,
+    })
       .resolves({ rows: [{ id: 'outcome-1' }] });
     expect(await recall.canDeliver(queued)).to.equal(false);
     db.medic.get.withArgs(appointment._id).rejects({ status: 404 });

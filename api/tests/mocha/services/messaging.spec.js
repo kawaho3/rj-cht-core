@@ -434,6 +434,29 @@ describe('messaging service', () => {
 
   describe('send', () => {
 
+    it('blocks an ineligible recall on push and clears extra recipients on poll', async () => {
+      const id = 'followup-recall:appt:2026-12-09:0';
+      const msg = { uuid: 'reminder', to: '+12025550199', message: 'Recall' };
+      const makeTask = () => ({ state: 'pending', messages: [{ ...msg }] });
+      const recall = { _id: id, tasks: [makeTask()] };
+      sinon.stub(db.medic, 'get').resolves(recall);
+      sinon.stub(db.medic, 'put').resolves();
+      sinon.stub(db.medic, 'query').resolves({ rows: [{ id, value: { id: msg.uuid } }] });
+      sinon.stub(config, 'get').withArgs('sms').returns({ outgoing_service: 'africas-talking' });
+      const canDeliver = sinon.stub().resolves(false);
+      sinon.stub(config, 'getTransitionsLib').returns({ followupRecall: { canDeliver } });
+      const send = sinon.stub(africasTalking, 'send');
+      await service.send(id);
+      chai.expect(send.called).to.equal(false);
+      chai.expect(recall.tasks[0].state).to.equal('cleared');
+      recall.tasks = [makeTask()];
+      recall.scheduled_tasks = [makeTask()];
+      canDeliver.resolves(true);
+      chai.expect(await service.getOutgoingMessages()).to.deep.equal([]);
+      chai.expect(recall.tasks[0].state).to.equal('cleared');
+      chai.expect(recall.scheduled_tasks[0].state).to.equal('cleared');
+    });
+
     it('does nothing if no outgoing message service configured', () => {
       sinon.stub(db.medic, 'get');
       sinon.stub(config, 'get').withArgs('sms').returns({ outgoing_service: 'none' });

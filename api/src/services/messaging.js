@@ -137,11 +137,14 @@ const getSendableMessages = async doc => {
   }
 
   try {
-    if (await config.getTransitionsLib().followupRecall.canDeliver(doc)) {
-      return pending;
+    if (pending.length === 1 && await config.getTransitionsLib().followupRecall.canDeliver(doc)) {
+      const to = phoneNumber.normalize(config.get(), pending[0].to);
+      if (to) {
+        return [{ ...pending[0], to }];
+      }
     }
     // Clear the queue entry so closed or expired recalls do not occupy the gateway's batch.
-    for (const task of doc.tasks || []) {
+    for (const task of [...(doc.tasks || []), ...(doc.scheduled_tasks || [])]) {
       if (task.state === 'pending' || task.state === 'forwarded-to-gateway') {
         taskUtils.setTaskState(task, 'cleared', 'Follow-up recall is no longer eligible', task.gateway_ref);
       }

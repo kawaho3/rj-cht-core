@@ -77,8 +77,10 @@ const getEligiblePatient = async (report, rule) => {
     return;
   }
 
+  const key = ['outcome', rule.outcome_form, report._id, patient._id];
   const { rows } = await db.medic.query(VIEW, {
-    key: ['outcome', rule.outcome_form, report._id, patient._id],
+    startkey: [...key, report.reported_date ?? 0],
+    endkey: [...key, {}],
     limit: 1,
   });
   if (!rows.length) {
@@ -167,7 +169,21 @@ const canDeliver = async doc => {
     return false;
   }
   const patient = await getEligiblePatient(report, rule);
-  return Boolean(patient && patient._id === doc.contact?._id && patient.phone === doc.from);
+  if (!patient || patient._id !== doc.contact?._id) {
+    return false;
+  }
+
+  // Check the actual SMS envelope, including any forwarded or scheduled tasks.
+  // A recall is created for exactly one message to the consenting patient.
+  const pending = [...(doc.tasks || []), ...(doc.scheduled_tasks || [])]
+    .filter(task => task.state === 'pending' || task.state === 'forwarded-to-gateway');
+  if (pending.length !== 1 || pending[0].messages?.length !== 1) {
+    return false;
+  }
+  const settings = config.getAll();
+  const phone = phoneNumber.normalize(settings, patient.phone);
+  return Boolean(phone && phone === phoneNumber.normalize(settings, doc.from) &&
+    phone === phoneNumber.normalize(settings, pending[0].messages[0]?.to));
 };
 
 module.exports = { execute, canDeliver };

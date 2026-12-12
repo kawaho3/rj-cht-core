@@ -1,4 +1,5 @@
 const { DOC_IDS } = require('@medic/constants');
+const logger = require('@medic/logger');
 const webhook = require('@medic/outbound/src/webhook');
 const auth = require('../auth');
 const db = require('../db');
@@ -64,15 +65,26 @@ const create = async (req, res, doc) => {
   if (!await webhook.hasCredential(name)) {
     return serverUtils.error({ code: 400, reason: 'Configure the webhook bearer credential first' }, req, res);
   }
-  // No delivery is possible until this exact URL, form and field set are approved in the vault.
-  await webhook.approve(name, config);
+  const { approvalId, receipt } = await webhook.approve(name, config);
+  config.approval_id = approvalId;
   if (!enabled(settings)) {
     settings.transitions = settings.transitions || {};
     settings.transitions.mark_for_outbound = true;
   }
   settings.outbound[name] = config;
-  // Keep the original revision. A concurrent settings change must fail with a conflict.
-  await db.medic.put(doc);
+  // The settings revision decides which approval becomes active across API workers.
+  try {
+    await db.medic.put(doc);
+  } catch (err) {
+    // Only a definite conflict makes it safe to discard this candidate. A timed-out
+    // write may have committed, so its approval must remain available to Sentinel.
+    if (err.status === 409 && receipt?.id && receipt.rev) {
+      await db.vault.remove(receipt.id, receipt.rev).catch(() => {
+        logger.warn('Could not remove unused webhook approval after a settings conflict');
+      });
+    }
+    throw err;
+  }
   res.status(201).json({ ok: true });
 };
 

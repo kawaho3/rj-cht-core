@@ -3,7 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const sinon = require('sinon');
 const PouchDB = require('pouchdb').plugin(require('pouchdb-adapter-memory'));
+const logger = require('@medic/logger');
 const settings = require('@medic/settings');
+const webhook = require('@medic/outbound/src/webhook');
 const auth = require('../../../src/auth');
 const db = require('../../../src/db');
 const serverUtils = require('../../../src/server-utils');
@@ -50,11 +52,14 @@ describe('Webhook administration', () => {
     await controller.create(req, res);
     sinon.assert.calledOnceWithExactly(settings.getCredentials, 'webhook-visits');
     const approved = JSON.stringify([url, 'visit', Object.entries(mapping)]);
-    sinon.assert.calledOnceWithExactly(settings.setCredentials, 'outbound-webhook-binding-visits', approved);
+    const approvalId = doc.settings.outbound.visits.approval_id;
+    assert.match(approvalId, /^[a-f0-9]{32}$/);
+    const key = 'outbound-webhook-binding-visits.' + approvalId;
+    sinon.assert.calledOnceWithExactly(settings.setCredentials, key, approved);
     sinon.assert.calledOnceWithExactly(db.medic.put, {
       _id: 'settings', _rev: '3-abc',
       settings: {
-        outbound: { other: { relevant_to: 'true' }, visits: config },
+        outbound: { other: { relevant_to: 'true' }, visits: { ...config, approval_id: approvalId } },
         transitions: { registration: true, mark_for_outbound: true }
       }
     });
@@ -70,17 +75,93 @@ describe('Webhook administration', () => {
     assert.equal(serverUtils.error.firstCall.args[0].message, 'Unable to store webhook approval');
   });
 
+  it('keeps the winning destination approved when a stale administrator creates the same name', async () => {
+    const store = new PouchDB('webhook-settings', { adapter: 'memory' });
+    const vault = new PouchDB('webhook-vault', { adapter: 'memory' });
+    const read = sinon.promise();
+    const resume = sinon.promise();
+    const other = { body: { ...req.body, url: url + '/other', mapping: { id: 'doc._id' } } };
+    const conflict = { status: sinon.stub().returnsThis(), json: sinon.stub() };
+    const send = sinon.stub(global, 'fetch').resolves({ ok: true });
+    try {
+      await store.put({ _id: 'settings', settings: {} });
+      db.medic.get.callsFake(id => store.get(id));
+      db.medic.put.callsFake(value => store.put(value));
+      // Hold back one reader until the other request has committed the same settings revision.
+      db.medic.get.onFirstCall().callsFake(async id => {
+        const snapshot = await store.get(id);
+        read.resolve();
+        await resume;
+        return snapshot;
+      });
+      settings.setCredentials.callsFake(async (key, value) => {
+        const { rows } = await vault.allDocs({ key });
+        return vault.put({ _id: key, _rev: rows[0]?.value.rev, value });
+      });
+      settings.getCredentials.callsFake(async key => {
+        return key === 'webhook-visits' ? 'test-secret' : (await vault.get(key)).value;
+      });
+      sinon.stub(db.vault, 'remove').callsFake((id, rev) => vault.remove(id, rev));
+      serverUtils.error.callsFake((err, request, response) => response.status(err.status || err.code));
+
+      const stale = controller.create(other, conflict);
+      await read;
+      await controller.create(req, res);
+      resume.resolve();
+      await stale;
+
+      sinon.assert.calledOnceWithExactly(res.status, 201);
+      sinon.assert.calledOnceWithExactly(conflict.status, 409);
+      const saved = (await store.get('settings')).settings.outbound.visits;
+      assert.equal(saved.destination.url, url);
+      assert.deepEqual(saved.mapping, mapping);
+      const winner = settings.setCredentials.firstCall.args[0];
+      const loser = settings.setCredentials.secondCall.args[0];
+      assert.notEqual(winner, loser);
+      assert.equal(winner, 'outbound-webhook-binding-visits.' + saved.approval_id);
+      await webhook.post('visits', saved, { id: 'visit1', result: 'ok' }, 1000);
+      sinon.assert.calledOnceWithExactly(send, url, sinon.match.object);
+      assert.deepEqual((await vault.allDocs()).rows.map(row => row.id), [winner]);
+    } finally {
+      await Promise.all([store.destroy(), vault.destroy()]);
+    }
+  });
+
+  it('preserves the original conflict when removing the unused approval fails', async () => {
+    const warn = sinon.stub(logger, 'warn');
+    const conflict = { status: 409 };
+    settings.setCredentials.resolves({ id: 'candidate', rev: '1-new' });
+    db.medic.put.rejects(conflict);
+    sinon.stub(db.vault, 'remove').rejects(new Error('private vault details'));
+    await controller.create(req, res);
+    sinon.assert.calledOnceWithExactly(db.vault.remove, 'candidate', '1-new');
+    sinon.assert.calledOnceWithExactly(serverUtils.error, conflict, req, res, true);
+    sinon.assert.calledOnce(warn);
+    assert.doesNotMatch(JSON.stringify(warn.args), /private vault details/);
+  });
+
+  it('retains the approval if a settings write might have committed before a timeout', async () => {
+    const timeout = new Error('timeout');
+    settings.setCredentials.resolves({ id: 'candidate', rev: '1-new' });
+    db.medic.put.rejects(timeout);
+    sinon.stub(db.vault, 'remove');
+    await controller.create(req, res);
+    sinon.assert.notCalled(db.vault.remove);
+    sinon.assert.calledOnceWithExactly(serverUtils.error, timeout, req, res, true);
+    sinon.assert.notCalled(res.json);
+  });
+
   it('rejects collisions, implicit activation, inline tokens, expressions and missing credentials', async () => {
     for (const overrides of [
       { name: 'other' }, { enableOutbound: false }, { token: 'inline' },
-      { mapping: { result: { expr: 'doc.fields' } } }, { name: '__proto__' }
+      { mapping: { result: { expr: 'doc.fields' } } }, { name: '__proto__' }, { approval_id: 'a'.repeat(32) }
     ]) {
       await controller.create({ body: { ...req.body, ...overrides } }, res);
     }
     sinon.assert.notCalled(settings.getCredentials);
     settings.getCredentials.resolves(null);
     await controller.create(req, res);
-    assert.deepEqual(serverUtils.error.args.map(([err]) => err.code), [409, 409, 400, 400, 400, 400]);
+    assert.deepEqual(serverUtils.error.args.map(([err]) => err.code), [409, 409, 400, 400, 400, 400, 400]);
     sinon.assert.notCalled(db.medic.put);
   });
 
@@ -101,7 +182,7 @@ describe('Webhook administration', () => {
         { _id: 'other-info', type: 'info', completed_tasks: [{ ...sent(40), name: 'other' }] }
       ]);
       db.sentinel.query.callsFake((...args) => store.query(...args));
-      doc.settings.outbound.visits = config;
+      doc.settings.outbound.visits = { ...config, approval_id: 'a'.repeat(32) };
       doc.settings.transitions.mark_for_outbound = true;
       const expected = { name: 'visits', form: 'visit', mapping, url, delivered: 2, lastDelivery: 20, queued: 1 };
       await controller.list(req, res);

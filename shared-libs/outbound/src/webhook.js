@@ -1,3 +1,4 @@
+const { randomBytes } = require('node:crypto');
 const secureSettings = require('@medic/settings');
 const objectPath = require('object-path');
 
@@ -72,9 +73,24 @@ const binding = config => JSON.stringify([
   config.destination.url, config.form, Object.keys(config.mapping).sort().map(key => [key, config.mapping[key]])
 ]);
 
+// Older definitions have a single approval per name. A new request must never overwrite
+// that approval or another writer's candidate before the settings revision is committed.
+const approvalKey = (name, id) => {
+  const key = 'outbound-webhook-binding-' + name;
+  if (id === undefined) {
+    return key;
+  }
+  if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) {
+    throw new Error('Invalid webhook approval ID');
+  }
+  return key + '.' + id;
+};
+
 const approve = async (name, config) => {
+  const approvalId = randomBytes(16).toString('hex');
   try {
-    await secureSettings.setCredentials('outbound-webhook-binding-' + name, binding(config));
+    const receipt = await secureSettings.setCredentials(approvalKey(name, approvalId), binding(config));
+    return { approvalId, receipt };
   } catch {
     throw new Error('Unable to store webhook approval');
   }
@@ -83,9 +99,10 @@ const approve = async (name, config) => {
 const post = async (name, config, payload, timeout) => {
   const url = config.destination.url;
   const expected = binding(config);
+  const key = approvalKey(name, config.approval_id);
   let approved;
   try {
-    approved = await secureSettings.getCredentials('outbound-webhook-binding-' + name);
+    approved = await secureSettings.getCredentials(key);
   } catch {
     throw new Error('Webhook approval unavailable');
   }

@@ -115,24 +115,50 @@ describe('named outbound webhooks', () => {
   it('binds the approved URL, form and fields even if settings are edited outside the admin UI', async () => {
     const fetch = sinon.stub(global, 'fetch');
     const save = sinon.stub(settings, 'setCredentials').resolves();
-    await outbound.webhook.approve(name, config);
-    assert.deepEqual(save.firstCall.args, [bindingKey, await vault(bindingKey)]);
+    const { approvalId } = await outbound.webhook.approve(name, config);
+    const approvedConfig = { ...config, approval_id: approvalId };
+    const key = bindingKey + '.' + approvalId;
+    const binding = await vault(bindingKey);
+    sinon.assert.calledOnceWithExactly(save, key, binding);
+    vault.withArgs(key).resolves(binding);
     for (const change of [
       { destination: { type: 'webhook', url: url + '/other' } },
       { destination: { type: 'webhook', url: 'https://different.example/' } },
       { mapping: { extra: 'doc.fields.group.private' } },
       { form: 'another_visit' },
     ]) {
-      const altered = { ...config, ...change };
+      const altered = { ...approvedConfig, ...change };
       await assert.rejects(outbound.send(altered, name, { ...report, form: altered.form }, receipt), /not approved/);
     }
-    vault.withArgs(bindingKey).rejects(new Error('private vault details'));
-    await assert.rejects(outbound.send(config, name, report, receipt), /approval unavailable/);
+    vault.withArgs(key).rejects(new Error('private vault details'));
+    await assert.rejects(outbound.send(approvedConfig, name, report, receipt), /approval unavailable/);
     save.rejects(new Error('private vault details'));
     await assert.rejects(outbound.webhook.approve(name, config), /Unable to store webhook approval/);
     sinon.assert.notCalled(token);
     sinon.assert.notCalled(fetch);
     assert.doesNotMatch(JSON.stringify(logs.map(log => log.args)), /private vault details/);
+  });
+
+  it('never falls back to a matching legacy approval for an invalid or missing versioned binding', async () => {
+    const fetch = sinon.stub(global, 'fetch');
+    for (const id of ['', null, '../other', ['a'.repeat(32)]]) {
+      const invalid = { ...config, approval_id: id };
+      await assert.rejects(outbound.send(invalid, name, report, receipt), /Invalid webhook approval/);
+    }
+    sinon.assert.notCalled(vault);
+    const id = 'b'.repeat(32);
+    await assert.rejects(outbound.send({ ...config, approval_id: id }, name, report, receipt), /not approved/);
+    sinon.assert.calledOnceWithExactly(vault, bindingKey + '.' + id);
+    sinon.assert.notCalled(token);
+    sinon.assert.notCalled(fetch);
+  });
+
+  it('keeps an existing name-only approval working after bearer token rotation', async () => {
+    const fetch = sinon.stub(global, 'fetch').resolves({ ok: true });
+    token.resolves('rotated-test-token');
+    assert.equal(await outbound.send(config, name, report, receipt), true);
+    assert.deepEqual(vault.args, [[bindingKey], [tokenKey]]);
+    assert.equal(fetch.firstCall.args[1].headers.Authorization, 'Bearer rotated-test-token');
   });
 
   it('does not retry a successful response when discarding the response body fails', async () => {

@@ -1,5 +1,5 @@
 const { DOC_IDS } = require('@medic/constants');
-const { webhook } = require('@medic/outbound');
+const webhook = require('@medic/outbound/src/webhook');
 const auth = require('../auth');
 const db = require('../db');
 const serverUtils = require('../server-utils');

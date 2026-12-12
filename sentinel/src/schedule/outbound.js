@@ -137,9 +137,9 @@ const singlePush = (taskDoc, medicDoc, infoDoc, config, key) => Promise
 
     return outbound
       .send(config, key, medicDoc, infoDoc)
-      // Worked, remove entry from queue and store infodoc that outbound service has updated
-      .then(() => removeConfigKeyFromTask(taskDoc, key))
-      .then(() => infodocLib.saveCompletedTasks(medicDoc._id, infoDoc));
+      // Persist duplicate suppression before acknowledging the queue item.
+      .then(sent => sent !== false && infodocLib.saveCompletedTasks(medicDoc._id, infoDoc))
+      .then(() => removeConfigKeyFromTask(taskDoc, key));
   })
   .catch((err) => {
     logger.warn(`Unable to push ${medicDoc._id} for ${key}: %o`, err);

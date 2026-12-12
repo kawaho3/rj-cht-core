@@ -32,6 +32,17 @@ The following example sends an approved appointment reminder template for record
 - For free-form text within Meta's customer service window, set `destination.message_type` to `text` and map `body`. Set `preview_url` to `true` to enable link previews. Outside that window, use an approved template.
 - Template `header_params`, `body_params`, and `button_params` are ordered arrays. Strings in the destination configuration can refer to top-level mapped fields. Directly mapped parameter arrays contain literal values. URL button parameters start at index zero.
 - `api_version` defaults to `v21.0`. Set it to a supported Graph API version for your integration. `base_url` defaults to `https://graph.facebook.com`. For an HTTPS proxy, set `WHATSAPP_CLOUD_TRUSTED_BASE_URL` in Sentinel to the exact proxy base URL including its path, without a trailing slash, then configure the same `base_url`. Other destinations are rejected before credentials are read.
-- Sentinel uses its existing retries and per-record duplicate suppression. A message ID confirms acceptance by Meta. Delivery status is outside this outbound adapter.
+- A message ID confirms acceptance by Meta. Delivery status is outside this outbound adapter.
 
 Only database administrators can change outbound settings or activate delivery. Include consent in `relevant_to`. Sentinel checks that expression again against the current report before retrying. A missing or false rule removes only that WhatsApp entry. A rule that throws leaves the entry pending and logs a generic error. Configure the report update workflow to reflect consent withdrawals before delivery.
+
+## Retry behavior
+
+Sentinel keeps one pending entry per destination on a report. A failed WhatsApp send joins any existing retries.
+If another worker updates the queue, Sentinel rereads it and retries the queue write up to three times without
+repeating the provider request.
+
+After a successful retry, Sentinel saves the completion record before removing the WhatsApp entry. If queue
+cleanup fails, the saved record suppresses another send of the same payload on the next scheduled attempt.
+If the completion record itself cannot be saved, the entry stays pending. A provider timeout or a lost
+completion record can result in a duplicate message.

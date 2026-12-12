@@ -15,6 +15,7 @@ const outbound = require('@medic/outbound');
 const NAME = 'mark_for_outbound';
 const CONFIGURED_PUSHES = 'outbound';
 const TIME_FRAME_DURATION = 5 * 60 * 1000;
+const MAX_QUEUE_RETRIES = 3;
 const infodocLib = require('@medic/infodoc');
 infodocLib.initLib(db.medic, db.sentinel);
 
@@ -59,15 +60,15 @@ const markForOutbound = (change) => {
       });
   }
 
-  return p.then(() => {
-    if (!failedKeys.length) {
-      return;
-    }
-
+  const enqueue = retriesLeft => {
     return db.sentinel.get(`task:outbound:${change.doc._id}`)
-      .then(existingOutboundTask => {
-        // TODO: deal with either ignoring or topping up existing queue
-        logger.info(`${existingOutboundTask._id} already exists, ignoring`);
+      .then(task => {
+        const queue = [...new Set([...task.queue, ...failedKeys])];
+        if (queue.length === task.queue.length) {
+          logger.info(`${task._id} already queued`);
+          return;
+        }
+        return db.sentinel.put({ ...task, queue });
       })
       .catch(err => {
         if (err.status !== 404) {
@@ -85,8 +86,19 @@ const markForOutbound = (change) => {
           doc_id: change.doc._id,
           queue: failedKeys
         });
+      })
+      .catch(err => {
+        // The scheduler may have changed the queue. Retry only the write against a fresh revision.
+        if (err.status === 409 && retriesLeft > 0) {
+          return enqueue(retriesLeft - 1);
+        }
+        throw err;
       });
-  }).then(() => false); // false because we didn't change the change.doc
+  };
+
+  return p
+    .then(() => failedKeys.length && enqueue(MAX_QUEUE_RETRIES))
+    .then(() => false); // The transition did not modify change.doc.
 };
 
 module.exports = {

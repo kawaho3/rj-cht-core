@@ -6,6 +6,7 @@ const later = require('later');
 const config = require('../../../src/config');
 const db = require('../../../src/db');
 
+config.initTransitionLib();
 const outbound = rewire('../../../src/schedule/outbound');
 
 describe('outbound schedule', () => {
@@ -344,6 +345,73 @@ describe('outbound schedule', () => {
 
     afterEach(() => restores.forEach(restore => restore()));
 
+    it('rechecks WhatsApp eligibility and only clears the named destination', async () => {
+      const singlePush = outbound.__get__('singlePush');
+      const destination = { adapter: 'whatsapp-cloud' };
+      const rule = { destination, relevant_to: 'doc.fields.optIn === true' };
+      sentinelPut.resolves({ rev: '2-abc' });
+      for (const doc of [{ fields: { optIn: false } }, { _deleted: true }, { errors: [{}] }]) {
+        const task = { queue: ['pending', 'wa'] };
+        await singlePush(task, doc, {}, rule, 'wa');
+        assert.deepEqual(task.queue, ['pending']);
+      }
+      const task = { queue: ['pending', 'wa'] };
+      await singlePush(task, {}, {}, { destination }, 'wa');
+      assert.deepEqual(task.queue, ['pending']);
+      sinon.assert.notCalled(send);
+      sinon.assert.notCalled(infodocSaveCompletedTasks);
+
+      const eligible = { queue: ['pending', 'wa'] };
+      send.resolves(true);
+      infodocSaveCompletedTasks.resolves();
+      await singlePush(eligible, { fields: { optIn: true } }, {}, rule, 'wa');
+      assert.deepEqual(eligible.queue, ['pending']);
+      sinon.assert.calledOnce(send);
+    });
+
+    it('keeps a retry pending and sanitizes a failed eligibility check', async () => {
+      const warn = sinon.stub(require('@medic/logger'), 'warn');
+      const task = { queue: ['wa'] };
+      const rule = { destination: { adapter: 'whatsapp-cloud' }, relevant_to: 'JSON.parse(doc.body)' };
+      await outbound.__get__('singlePush')(task, { body: 'PRIVATE_TEXT' }, {}, rule, 'wa');
+      sinon.assert.notCalled(send);
+      sinon.assert.notCalled(sentinelPut);
+      assert.deepEqual(task.queue, ['wa']);
+      assert.equal(warn.firstCall.args[1].message, 'WhatsApp Cloud eligibility check failed');
+    });
+
+    it('keeps WhatsApp and unrelated retries pending if the receipt cannot be saved', async () => {
+      const task = { queue: ['existing', 'wa'], _rev: '1-a' };
+      const rule = { destination: { adapter: 'whatsapp-cloud' }, relevant_to: 'doc.optIn' };
+      send.resolves(true);
+      infodocSaveCompletedTasks.rejects(new Error('receipt unavailable'));
+      sentinelPut.resolves({ rev: '2-b' });
+
+      await outbound.__get__('singlePush')(task, { _id: 'visit', optIn: true }, {}, rule, 'wa');
+
+      sinon.assert.calledOnce(infodocSaveCompletedTasks);
+      sinon.assert.notCalled(sentinelPut);
+      assert.deepEqual(task, { queue: ['existing', 'wa'], _rev: '1-a' });
+    });
+
+    it('saves the receipt first and only clears the duplicate on a later queue retry', async () => {
+      const task = { queue: ['existing', 'wa'], _rev: '1-a' };
+      const rule = { destination: { adapter: 'whatsapp-cloud' }, relevant_to: 'doc.optIn' };
+      const push = () => outbound.__get__('singlePush')(task, { _id: 'visit', optIn: true }, {}, rule, 'wa');
+      send.onFirstCall().resolves(true);
+      send.onSecondCall().resolves(false);
+      infodocSaveCompletedTasks.resolves();
+      sentinelPut.onFirstCall().rejects({ status: 409 });
+      sentinelPut.onSecondCall().resolves({ rev: '2-b' });
+
+      await push();
+      sinon.assert.callOrder(infodocSaveCompletedTasks, sentinelPut);
+      assert.deepEqual(task, { queue: ['existing', 'wa'], _rev: '1-a' });
+      await push();
+      sinon.assert.calledOnce(infodocSaveCompletedTasks);
+      assert.deepEqual(task, { queue: ['existing'], _rev: '2-b' });
+    });
+
     it('should correct pass params to outbound push library and when successful store infodoc', () => {
       const config = {
         some: 'config'
@@ -555,7 +623,6 @@ describe('outbound schedule', () => {
       attachInfoDocs = sinon.stub();
       restores.push(outbound.__set__('attachInfoDocs', attachInfoDocs));
 
-      config.initTransitionLib();
     });
 
     afterEach(() => {

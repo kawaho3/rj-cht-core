@@ -11,6 +11,7 @@ module.exports = {
   // intentionally different from the dev api instance to avoid
   // port collisions
   API_HOST,
+  HTTP_BASE_URL: `http://localhost${process.env.NGINX_HTTP_PORT ? `:${process.env.NGINX_HTTP_PORT}` : ''}`,
 
   // test database to avoid writing to the dev db
   // TODO: we don't need to do this anymore since it's in its own docker container

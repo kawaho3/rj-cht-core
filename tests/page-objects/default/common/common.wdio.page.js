@@ -18,8 +18,9 @@ const { generateScreenshot } = require('@utils/screenshots');
 
 const hamburgerMenuSelectors = {
   hamburgerMenu: () => $('aria/Application menu'),
-  closeSideBarMenu: () => $('.panel-header-close'),
-  sideBarMenuTitle: () => $('aria/Menu'),
+  sidebar: () => $('mm-sidebar-menu mat-sidenav.mat-drawer-opened'),
+  sidebarTransition: () => $('mm-sidebar-menu mat-sidenav.mat-drawer-animating'),
+  closeSideBarMenu: () => $('mm-sidebar-menu mat-sidenav.mat-drawer-opened .panel-header-close'),
   appManagementButton: () => $('aria/App Management'),
   syncButton: () => $('aria/Sync now'),
   syncSuccess: () => $('aria/All reports synced'),
@@ -69,8 +70,11 @@ const userSettingsSelectors = {
 
 const getJsonErrorText = async () => await $('pre').getText();
 
+const waitForSidebarTransition = () => hamburgerMenuSelectors.sidebarTransition().waitForExist({ reverse: true });
+
 const isHamburgerMenuOpen = async () => {
-  return await hamburgerMenuSelectors.closeSideBarMenu().isDisplayed();
+  await waitForSidebarTransition();
+  return hamburgerMenuSelectors.sidebar().isExisting();
 };
 
 const openHamburgerMenu = async () => {
@@ -78,16 +82,17 @@ const openHamburgerMenu = async () => {
     await closeFastActionList();
     await closeReloadModal(false);
     await hamburgerMenuSelectors.hamburgerMenu().click();
-    await browser.pause(ELEMENT_DISPLAY_PAUSE);
   }
   await hamburgerMenuSelectors.closeSideBarMenu().waitForDisplayed();
+  await waitForSidebarTransition();
 };
 
 const closeHamburgerMenu = async () => {
   if (await isHamburgerMenuOpen()) {
     await hamburgerMenuSelectors.closeSideBarMenu().click();
   }
-  await hamburgerMenuSelectors.sideBarMenuTitle().waitForDisplayed({ reverse: true });
+  await hamburgerMenuSelectors.sidebar().waitForExist({ reverse: true });
+  await waitForSidebarTransition();
 };
 
 const openMoreOptionsMenu = async () => {

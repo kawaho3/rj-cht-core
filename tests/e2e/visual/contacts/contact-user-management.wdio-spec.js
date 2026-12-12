@@ -44,6 +44,12 @@ describe('Contact and User Management', () => {
   const childId = docs.reports.find(report => report.form === 'immunization_visit').fields.inputs.contact._id;
   const other = docs.clinics[1].contact;
 
+  const openMobileContact = async id => {
+    // On mobile, opening a contact hides the application menu used by waitForPageLoaded.
+    await commonPage.goToPeople(id, false);
+    await contactPage.waitForContactLoaded();
+  };
+
   before(async () => {
     await utils.saveDocs([...docs.places, ...docs.clinics, ...docs.persons, ...docs.reports]);
     await utils.createUsers([docs.user]);
@@ -85,12 +91,12 @@ describe('Contact and User Management', () => {
       }
       await commonPage.goToPeople();
       expect(await commonPage.isPeopleListPresent()).to.be.true;
-      await contactPage.selectLHSRowByText(parent.name);
+      await openMobileContact(parent._id);
       await contactPage.pregnancyCardSelectors.pregnancyCard().scrollIntoView();
       await generateScreenshot('people', 'condition-card-active-pregnancy');
       await commonPage.goToBase();
       await commonPage.goToPeople();
-      await commonPage.goToPeople(childId);
+      await openMobileContact(childId);
       await contactPage.inmunizationCardSelectors.inmunizationCard().scrollIntoView();
       await generateScreenshot('people', 'condition-card-inmunization');
     });

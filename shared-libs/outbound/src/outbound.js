@@ -262,6 +262,18 @@ const resolveDestinationUrl = destination => {
   return urlJoin(destination.base_url, destination.path);
 };
 
+const mapForDestination = async (record, config, key) => {
+  try {
+    return await mapDocumentToPayload(record, config, key);
+  } catch (err) {
+    // Expression failures can include a field value. Both this library and the scheduler log rejections.
+    if (whatsappCloud.isWhatsAppDestination(config.destination)) {
+      throw new OutboundError('WhatsApp Cloud field mapping failed');
+    }
+    throw err;
+  }
+};
+
 const preparePayloadForDestination = (payload, config) => {
   if (whatsappCloud.isWhatsAppDestination(config.destination)) {
     try {
@@ -439,7 +451,7 @@ module.exports = {
    */
   send: async (config, configName, record, recordInfo) => {
     try {
-      const mappedPayload = await mapDocumentToPayload(record, config, configName);
+      const mappedPayload = await mapForDestination(record, config, configName);
       const payload = preparePayloadForDestination(mappedPayload, config);
 
       if (alreadySent(payload, configName, recordInfo)) {

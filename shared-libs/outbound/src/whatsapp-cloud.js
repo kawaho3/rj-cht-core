@@ -169,6 +169,10 @@ const buildWhatsAppUrl = destination => {
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
     throw new Error('WhatsApp destination.base_url must be an HTTPS URL without credentials, query, or fragment');
   }
+  const base = url.href.replace(/\/+$/, '');
+  if (base !== DEFAULT_GRAPH_BASE_URL && base !== process.env.WHATSAPP_CLOUD_TRUSTED_BASE_URL) {
+    throw new Error('WhatsApp destination.base_url is not approved by the server');
+  }
   url.pathname = `${url.pathname.replace(/\/+$/, '')}/${apiVersion}/${phoneNumberId}/messages`;
   return url.href;
 };

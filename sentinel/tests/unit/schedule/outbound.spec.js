@@ -6,6 +6,7 @@ const later = require('later');
 const config = require('../../../src/config');
 const db = require('../../../src/db');
 
+config.initTransitionLib();
 const outbound = rewire('../../../src/schedule/outbound');
 
 describe('outbound schedule', () => {
@@ -344,6 +345,41 @@ describe('outbound schedule', () => {
 
     afterEach(() => restores.forEach(restore => restore()));
 
+    it('rechecks WhatsApp eligibility and only clears the named destination', async () => {
+      const singlePush = outbound.__get__('singlePush');
+      const destination = { adapter: 'whatsapp-cloud' };
+      const rule = { destination, relevant_to: 'doc.fields.optIn === true' };
+      sentinelPut.resolves({ rev: '2-abc' });
+      for (const doc of [{ fields: { optIn: false } }, { _deleted: true }, { errors: [{}] }]) {
+        const task = { queue: ['pending', 'wa'] };
+        await singlePush(task, doc, {}, rule, 'wa');
+        assert.deepEqual(task.queue, ['pending']);
+      }
+      const task = { queue: ['pending', 'wa'] };
+      await singlePush(task, {}, {}, { destination }, 'wa');
+      assert.deepEqual(task.queue, ['pending']);
+      sinon.assert.notCalled(send);
+      sinon.assert.notCalled(infodocSaveCompletedTasks);
+
+      const eligible = { queue: ['pending', 'wa'] };
+      send.resolves(true);
+      infodocSaveCompletedTasks.resolves();
+      await singlePush(eligible, { fields: { optIn: true } }, {}, rule, 'wa');
+      assert.deepEqual(eligible.queue, ['pending']);
+      sinon.assert.calledOnce(send);
+    });
+
+    it('keeps a retry pending and sanitizes a failed eligibility check', async () => {
+      const warn = sinon.stub(require('@medic/logger'), 'warn');
+      const task = { queue: ['wa'] };
+      const rule = { destination: { adapter: 'whatsapp-cloud' }, relevant_to: 'JSON.parse(doc.body)' };
+      await outbound.__get__('singlePush')(task, { body: 'PRIVATE_TEXT' }, {}, rule, 'wa');
+      sinon.assert.notCalled(send);
+      sinon.assert.notCalled(sentinelPut);
+      assert.deepEqual(task.queue, ['wa']);
+      assert.equal(warn.firstCall.args[1].message, 'WhatsApp Cloud eligibility check failed');
+    });
+
     it('should correct pass params to outbound push library and when successful store infodoc', () => {
       const config = {
         some: 'config'
@@ -555,7 +591,6 @@ describe('outbound schedule', () => {
       attachInfoDocs = sinon.stub();
       restores.push(outbound.__set__('attachInfoDocs', attachInfoDocs));
 
-      config.initTransitionLib();
     });
 
     afterEach(() => {

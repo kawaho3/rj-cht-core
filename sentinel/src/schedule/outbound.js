@@ -1,3 +1,4 @@
+const vm = require('vm');
 const configService = require('../config');
 const db = require('../db');
 const logger = require('@medic/logger');
@@ -87,20 +88,33 @@ const getConfigurationsToPush = (config, taskDoc) => {
 
 // Remove the push task from the task's queue
 const removeConfigKeyFromTask = (taskDoc, key) => {
-  taskDoc.queue.splice(key, 1);
-  if (taskDoc.queue.length === 0) {
+  const updated = { ...taskDoc, queue: taskDoc.queue.filter(name => name !== key) };
+  if (updated.queue.length === 0) {
     // Done with this queue completely
-    taskDoc._deleted = true;
+    updated._deleted = true;
   }
 
-  return db.sentinel.put(taskDoc)
+  return db.sentinel.put(updated)
     .then(({rev}) => {
       // This works because we are running a single push one at a time and we're passing a
       // shared reference around (so the next singlePush to run against the same task will have
       // a reference to this same doc with the updated rev). If we refactor this code to be more
       // efficient we need to be careful to not cause conflicts against the task document.
-      taskDoc._rev = rev;
+      Object.assign(taskDoc, updated, { _rev: rev });
     });
+};
+
+// A queued report may have lost consent since the initial transition.
+const stillEligible = (config, doc) => {
+  if (doc._deleted || doc.errors?.length || !config.relevant_to) {
+    return false;
+  }
+  try {
+    return Boolean(vm.runInNewContext(config.relevant_to, { doc }));
+  } catch {
+    // The expression may include report fields in its exception. Keep the task for a corrected rule.
+    throw new Error('WhatsApp Cloud eligibility check failed');
+  }
 };
 
 /**
@@ -110,6 +124,9 @@ const removeConfigKeyFromTask = (taskDoc, key) => {
 const singlePush = (taskDoc, medicDoc, infoDoc, config, key) => Promise
   .resolve()
   .then(() => {
+    if (config?.destination?.adapter === 'whatsapp-cloud' && !stillEligible(config, medicDoc)) {
+      return removeConfigKeyFromTask(taskDoc, key);
+    }
     if (!config) {
       // The outbound config entry has been deleted / renamed / something!
       logger.warn(

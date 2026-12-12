@@ -44,13 +44,26 @@ describe('whatsapp-cloud outbound adapter', () => {
     });
 
     it('supports custom base_url and api_version', () => {
-      const url = whatsappCloud.buildWhatsAppUrl({
-        adapter: 'whatsapp-cloud',
-        base_url: 'https://proxy.example.com/graph',
-        api_version: 'v22.0',
-        phone_number_id: '99887766',
-      });
-      assert.equal(url, 'https://proxy.example.com/graph/v22.0/99887766/messages');
+      const previous = process.env.WHATSAPP_CLOUD_TRUSTED_BASE_URL;
+      process.env.WHATSAPP_CLOUD_TRUSTED_BASE_URL = 'https://proxy.example.com/graph';
+      try {
+        assert.throws(() => whatsappCloud.buildWhatsAppUrl({
+          base_url: 'https://proxy.example.com/elsewhere', phone_number_id: '123',
+        }), /not approved/);
+        const url = whatsappCloud.buildWhatsAppUrl({
+          adapter: 'whatsapp-cloud',
+          base_url: 'https://proxy.example.com/graph',
+          api_version: 'v22.0',
+          phone_number_id: '99887766',
+        });
+        assert.equal(url, 'https://proxy.example.com/graph/v22.0/99887766/messages');
+      } finally {
+        if (previous === undefined) {
+          delete process.env.WHATSAPP_CLOUD_TRUSTED_BASE_URL;
+        } else {
+          process.env.WHATSAPP_CLOUD_TRUSTED_BASE_URL = previous;
+        }
+      }
     });
 
     it('throws when phone_number_id is missing', () => {
@@ -394,6 +407,28 @@ describe('whatsapp-cloud outbound adapter', () => {
       assert.equal(options.headers.authorization, 'Bearer example-token');
       assert.deepEqual(JSON.parse(options.body).text, { body: record.message, preview_url: false });
       assert.notMatch(JSON.stringify([debug.args, error.args]), /Private message fixture|example-token|919876543210/);
+    });
+
+    it('redacts mapping exceptions and rejects unapproved origins before loading a credential', async () => {
+      const destination = {
+        adapter: 'whatsapp-cloud', phone_number_id: '123', auth: { type: 'bearer', token_key: 'wa' }
+      };
+      const record = { _id: 'r1', phone: '+919876543210', message: 'PRIVATE_TEXT' };
+      const mapping = { to: 'doc.phone', body: { expr: 'JSON.parse(doc.message)' } };
+      const post = sinon.stub(request, 'post');
+      const vault = sinon.stub(secureSettings, 'getCredentials');
+      const error = sinon.stub(logger, 'error');
+      await rejects(outbound.send({ destination, mapping }, 'wa', record, {}), {
+        message: 'WhatsApp Cloud field mapping failed'
+      });
+      assert.notInclude(JSON.stringify(error.args), 'PRIVATE_TEXT');
+      const config = {
+        destination: { ...destination, base_url: 'https://unapproved.example' },
+        mapping: { to: 'doc.phone', body: 'doc.message' }
+      };
+      await rejects(outbound.send(config, 'wa', record, {}), /not approved/);
+      sinon.assert.notCalled(vault);
+      sinon.assert.notCalled(post);
     });
 
     it('rejects WhatsApp sends without bearer auth before any network request', async () => {

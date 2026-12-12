@@ -12,7 +12,7 @@ const { CONTACT_TYPES } = require('@medic/constants');
 
 /* global window */
 
-describe.skip('Muting', () => {
+describe('Muting', () => {
   const places = placeFactory.generateHierarchy();
   const district = places.get('district_hospital');
   const healthCenter = places.get(CONTACT_TYPES.HEALTH_CENTER);

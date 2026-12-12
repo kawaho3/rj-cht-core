@@ -21,6 +21,14 @@ For more information about CHT's architecture and how the pieces fit together, s
 For more information about the format of docs in the database, see [Database Schema](https://docs.communityhealthtoolkit.org/technical-overview/data/db-schema/).
 For more information about the SMS exchange protocol between webapp and gateway, see [Message States](https://docs.communityhealthtoolkit.org/apps/guides/messaging/sms-states/).
 
+## Continuous integration
+
+Open **Actions → Build and test → Summary** for results and skip reasons. Run the same checks manually with **Run workflow**. Both workflows also run for PRs to `main` and pushes to `main`.
+
+- **Standalone verification** checks dependencies, Compose, lint, server and browser units, infrastructure services and API integration. A failed suite stays red while independent suites continue.
+- **Build and test** builds production assets and seven Docker images. Only the Docker and Kubernetes integration, WebdriverIO, visual and performance jobs need the image archive. Configuration tests, form integration, docs and translations can run independently. A failed image build blocks the dependent groups. Rerun all jobs if the two-day image archive has expired.
+- PRs use local images and read-only permissions. Release publishing and upgrades from published builds require an upstream release environment. Outgoing Africa’s Talking tests require a sandbox key. Apdex needs an explicitly configured instance. These checks are outside PR coverage. Visual tests select cases by screen size and save screenshots for inspection.
+
 ## Run locally
 
 This snapshot is based on [CHT Core master at `4f27511`](https://github.com/medic/cht-core/commit/4f275112a5bb045194646ecc6dc9b2748ba26d1e). The [vendor manifest](vendor/MANIFEST.md) records the OpenRosa source and license.

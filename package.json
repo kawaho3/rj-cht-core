@@ -42,6 +42,8 @@
     "integration-cht-form": "wdio run ./tests/integration/cht-form/wdio.conf.js",
     "lint": "eslint --color --cache . && ./scripts/build/blank-link-check.sh && npm run lint-shell",
     "lint-shell": "shellcheck $(./scripts/ci/list-shellscripts.sh)",
+    "check:pr": "node --test tests/ci/*.test.js && node scripts/ci/check-test-selection.js",
+    "test:regressions": "bash scripts/ci/test-regressions.sh",
     "lint-translations": "node scripts/ci/lint-translations.js",
     "test": "npm run lint && npm run unit && npm run integration-api",
     "unit-couchdb": "cd couchdb/tests && make test",

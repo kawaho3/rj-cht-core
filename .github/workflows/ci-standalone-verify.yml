@@ -1,17 +1,14 @@
 name: Standalone verification
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: standalone-verification-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -57,6 +54,7 @@ jobs:
           }
           JS
       - name: Install locked dependencies and apply patches
+        id: install
         run: |
           npm ci --no-audit --no-fund
           npm exec --no -- patch-package --error-on-fail
@@ -106,9 +104,28 @@ jobs:
             echo "::endgroup::"
           done
           exit "$failed"
-      - name: Explain blocked suites
-        if: always() && steps.unit.outcome == 'skipped'
-        run: echo "Server unit suites blocked by setup or fixture generation. Check the first failed step." >> "$GITHUB_STEP_SUMMARY"
+      - name: Test permissions, delivery, retries and feature regressions
+        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
+        id: regressions
+        run: npm run test:regressions
+      - name: Enforce test selection and check the gate
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: selection
+        run: npm run check:pr
+      - name: Check server suite results
+        if: always()
+        env:
+          LINT: ${{ steps.lint.outcome }}
+          FIXTURES: ${{ steps.fixtures.outcome }}
+          UNIT: ${{ steps.unit.outcome }}
+          REGRESSIONS: ${{ steps.regressions.outcome }}
+          SELECTION: ${{ steps.selection.outcome }}
+        run: |
+          echo "Lint $LINT · fixtures $FIXTURES · server units $UNIT · regressions $REGRESSIONS · test selection $SELECTION" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$UNIT" == skipped ]]; then
+            echo "Server unit suites blocked by setup or fixture generation. Check the first failed step." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          [[ "$LINT $FIXTURES $UNIT $REGRESSIONS $SELECTION" == "success success success success success" ]]
 
   browser:
     runs-on: ubuntu-24.04
@@ -126,7 +143,8 @@ jobs:
         id: prepare
         run: |
           export PATH="$PWD/node_modules/.bin:$PATH"
-          export VERSION="$(node -p 'require("./package.json").version')-rj-ci"
+          VERSION="$(node -p 'require("./package.json").version')-rj-ci"
+          export VERSION
           ./scripts/build/build-prepare.sh
       - name: Admin
         id: admin
@@ -158,6 +176,7 @@ jobs:
             echo "- Form component $FORMS"
             echo "A skipped browser suite means setup failed or the run was cancelled."
           } >> "$GITHUB_STEP_SUMMARY"
+          [[ "$ADMIN $DATES $APP $FORMS" == "success success success success" ]]
 
   services:
     name: ${{ matrix.suite }}
@@ -189,3 +208,18 @@ jobs:
             ./scripts/build/build-config.sh
           fi
           npm run "$SUITE"
+
+  required:
+    if: always()
+    needs: [verify, browser, services]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every standalone suite
+        env:
+          SERVER: ${{ needs.verify.result }}
+          BROWSER: ${{ needs.browser.result }}
+          SERVICES: ${{ needs.services.result }}
+        run: |
+          echo "Server $SERVER · browser $BROWSER · services $SERVICES" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$SERVER $BROWSER $SERVICES" == "success success success" ]]

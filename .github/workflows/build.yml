@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -26,6 +27,8 @@ env:
   NODE_VERSION: '22.23.4'
 
 jobs:
+  standalone:
+    uses: ./.github/workflows/ci-standalone-verify.yml
 
   build:
     name: Compile the app
@@ -257,6 +260,10 @@ jobs:
           - cmd: ci-webdriver-visual-mobile
             suite: mobileTests
             chrome-version: latest
+          # Keep the API suite that restarts HAProxy and CouchDB on a fresh stack.
+          - cmd: ci-integration-all
+            suite: server-restarts
+            chrome-version: latest
           - cmd: ci-integration-replication
             suite: all
             chrome-version: latest
@@ -309,6 +316,13 @@ jobs:
         if [[ "$COMMAND" == ci-webdriver-visual-* ]]; then
           mkdir -p tests/e2e/visual/images
           npm run "$COMMAND"
+        elif [[ "$COMMAND" == ci-integration-all ]]; then
+          server_spec=tests/integration/api/server.spec.js
+          if [[ "$SUITE" == server-restarts ]]; then
+            ./node_modules/.bin/mocha --config tests/integration/.mocharc-base.js "$server_spec"
+          else
+            npm run "$COMMAND" -- --ignore "$server_spec"
+          fi
         elif [[ "$COMMAND" == ci-integration-* ]]; then
           npm run "$COMMAND"
         else
@@ -321,6 +335,7 @@ jobs:
       with:
         name: captures-${{ matrix.suite }}
         path: tests/e2e/visual/images
+        if-no-files-found: error
         retention-days: 2
     - name: Archive Results
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
@@ -335,34 +350,16 @@ jobs:
 
 
   summary:
-    name: Test coverage and skip reasons
+    name: PR quality gate
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     if: always()
-    needs: [build, config-tests, test-cht-form, tests-k3d, translations, build-generated-docs, tests]
+    needs: [standalone, build, config-tests, test-cht-form, tests-k3d, translations, build-generated-docs, tests]
     steps:
-      - name: Explain results
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Require every group and explain blocked checks
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: |
-          node <<'JS' >> "$GITHUB_STEP_SUMMARY"
-          const jobs = JSON.parse(process.env.RESULTS);
-          console.log('## Standalone build and tests\n');
-          console.log('| Group | Result | Details |\n|---|---|---|');
-          for (const [name, {result}] of Object.entries(jobs)) {
-            let reason = '';
-            if (result === 'skipped' && ['tests', 'tests-k3d'].includes(name)) {
-              reason = 'Requires the seven Docker images from Compile the app (' + jobs.build.result + ').';
-            } else if (result === 'cancelled') {
-              reason = 'Run interrupted. Check for a newer commit or manual cancellation.';
-            } else if (result !== 'success') {
-              reason = 'Open the affected job and inspect its first failing step.';
-            }
-            console.log('|', name, '|', result, '|', reason, '|');
-            if (result !== 'success') process.exitCode = 1;
-          }
-          console.log('\nThe **Standalone verification** workflow reports unit, infrastructure and API checks separately.');
-          console.log('\n**Outside this run**');
-          console.log('- Outgoing Africa’s Talking tests require a working SMS sandbox key. PRs receive no credentials.');
-          console.log('- Publishing and upgrading a published release require upstream release infrastructure.');
-          console.log('- Visual cases select the matching screen size. Apdex requires a configured target instance. See the CI guide in the README.');
-          JS
+        run: node scripts/ci/quality-gate.js

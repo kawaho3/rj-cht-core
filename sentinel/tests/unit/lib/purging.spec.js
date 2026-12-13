@@ -422,6 +422,17 @@ describe('ServerSidePurge', () => {
       purgeFn = sinon.stub();
     });
 
+    // These cases test paging up to the hydration boundary. The grouping and purge
+    // cases below use real associations instead of millions of unrelated fixture keys.
+    const captureHydratedBatchSizes = () => {
+      const sizes = [];
+      service.__set__('getRecordsByKey', rows => {
+        sizes.push(rows.length);
+        return {};
+      });
+      return sizes;
+    };
+
     it('should grab contacts_by_type', () => {
       sinon.stub(db, 'queryMedic').resolves({ rows: [] });
       sinon.stub(db, 'get').resolves({});
@@ -475,6 +486,7 @@ describe('ServerSidePurge', () => {
     });
 
     it('should decrease contacts batch size if the maximum number of reports is received', () => {
+      const batchSizes = captureHydratedBatchSizes();
       sinon.stub(db, 'queryMedic');
       const contacts = Array.from({ length: 1500 }).map((_, idx) => ({
         id: idx,
@@ -519,6 +531,7 @@ describe('ServerSidePurge', () => {
       sinon.stub(db, 'get').returns({ allDocs: purgeDbAllDocs, bulkDocs: sinon.stub() });
 
       return service.__get__('purgeContacts')(roles, purgeFn).then(() => {
+        chai.expect(batchSizes).to.deep.equal(Array(6).fill(8000));
         chai.expect(db.queryMedic.callCount).to.equal(9);
 
         chai.expect(db.queryMedic.args[0]).to.deep.equal(getContactsByTypeArgs({ limit: 1000 }));
@@ -537,6 +550,7 @@ describe('ServerSidePurge', () => {
     });
 
     it('should increase and decrease the batch size depending on the number of relevant reports', () => {
+      const batchSizes = captureHydratedBatchSizes();
       sinon.stub(db, 'queryMedic');
       const contacts = Array.from({ length: 2500 }).map((_, idx) => ({
         id: idx,
@@ -600,6 +614,7 @@ describe('ServerSidePurge', () => {
       sinon.stub(db, 'get').returns({ allDocs: purgeDbAllDocs, bulkDocs: sinon.stub() });
 
       return service.__get__('purgeContacts')(roles, purgeFn).then(() => {
+        chai.expect(batchSizes).to.deep.equal([8000, 8000, 4000, 2000, 1500, 5000, 7000, 10000, 1000, 1000]);
         chai.expect(db.queryMedic.callCount).to.equal(17);
 
         chai.expect(db.queryMedic.args[0]).to.deep.equal(getContactsByTypeArgs({ limit: 1000 }));
@@ -680,6 +695,7 @@ describe('ServerSidePurge', () => {
     });
 
     it('should skip contact if report limit reached with batch size = 1', () => {
+      const batchSizes = captureHydratedBatchSizes();
       const contacts = Array
         .from({ length: 500 })
         .map((_, idx) => ({ id: idx, key: `key${idx}`, doc: { _id: idx }}));
@@ -707,6 +723,7 @@ describe('ServerSidePurge', () => {
       sinon.stub(db, 'get').returns({ allDocs: purgeDbAllDocs, bulkDocs: sinon.stub() });
 
       return service.__get__('purgeContacts')(roles, purgeFn).then(() => {
+        chai.expect(batchSizes).to.deep.equal(Array(383).fill(6000));
         chai.expect(db.queryMedic.callCount).to.equal(397);
 
         chai.expect(db.queryMedic.args.slice(0, 20)).to.deep.equal([
@@ -742,6 +759,7 @@ describe('ServerSidePurge', () => {
     }).timeout(20000);
 
     it('should decrease batch size to 1 on subsequent queries', () => {
+      const batchSizes = captureHydratedBatchSizes();
       const contacts = Array
         .from({ length: 1005 })
         .map((_, idx) => ({ id: idx, key: `key${idx}`, doc: { id: idx, patient_id: `p${idx}` }}));
@@ -777,6 +795,7 @@ describe('ServerSidePurge', () => {
       sinon.stub(db, 'get').returns({ allDocs: purgeDbAllDocs, bulkDocs: sinon.stub() });
 
       return service.__get__('purgeContacts')(roles, purgeFn).then(() => {
+        chai.expect(batchSizes).to.deep.equal([2000, 13000, 15000, 5000, 1000, 2000]);
         chai.expect(db.queryMedic.callCount).to.equal(16);
         chai.expect(db.queryMedic.args[0][1].limit).to.equal(1000);
         chai.expect(db.queryMedic.args[1][1].limit).to.equal(1001);

@@ -6,6 +6,7 @@ const later = require('later');
 const config = require('../../../src/config');
 const db = require('../../../src/db');
 
+config.initTransitionLib();
 const outbound = rewire('../../../src/schedule/outbound');
 
 describe('outbound schedule', () => {
@@ -555,7 +556,6 @@ describe('outbound schedule', () => {
       attachInfoDocs = sinon.stub();
       restores.push(outbound.__set__('attachInfoDocs', attachInfoDocs));
 
-      config.initTransitionLib();
     });
 
     afterEach(() => {

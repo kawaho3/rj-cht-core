@@ -21,7 +21,25 @@ https://docs.communityhealthtoolkit.org/contribute/code/workflow/#commit-message
 
 <!-- DESCRIPTION -->
 
-<!-- ISSUE NUMBER -->
+<!-- Link the feature issue with Closes #N. For shared work use Refs #N. Keep tracker #1 open. -->
+
+## Regression evidence
+
+Review [tracker #1](https://github.com/kawaho3/rj-cht-core/issues/1) before opening the PR. Identify the commit tested, affected roles and overlapping PRs. Use synthetic data and remove secrets from logs.
+
+| Acceptance criterion or prior defect | Test or command | Expected result | Actual result and count |
+| --- | --- | --- | --- |
+| Normal use and saved or exported data | | | |
+| Denied, invalid or missing input | | | |
+| Retry, interruption or recovery | | | |
+
+<!-- Show the failure before the fix. Explain non-applicable rows. Name the owner and remaining steps for any blocked or manual check. Include migration and rollback instructions where relevant. -->
+
+- [ ] I ran `npm run check:pr`, lint, translation checks, the applicable regression suites and the production build. I recorded any gaps above.
+- [ ] I tested the affected permissions, duplicate requests, session changes and offline data where applicable. I restored mocks and kept coverage thresholds intact.
+- [ ] I checked related open PRs and tested shared behavior against the current base.
+
+The reviewer should reproduce the highest-risk case. The maintainer should check **PR quality gate** on the latest revision and review any outstanding evidence before merging.
 
 # Code review checklist
 <!-- Remove or comment out any items that do not apply to this PR; in the remaining boxes, replace the [ ] with [x]. -->

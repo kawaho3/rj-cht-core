@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Form studio · RJ CHT Core</title>
   <link rel="stylesheet" href="studio.css">
+  <script src="rule.js" defer></script>
   <script src="studio.js" defer></script>
 </head>
 <body>
@@ -36,15 +37,16 @@ If Follow up is yes, send "Please schedule a follow-up visit." to the reporter.<
         <p id="error" role="alert"></p>
       </section>
       <section>
-        <div class="row"><h2><span>2</span> Review</h2><small id="state" role="status">Awaiting draft</small></div>
+        <div class="row"><h2><span>2</span> Review</h2><small id="state" role="status">Awaiting validation</small></div>
         <p id="empty">Validate the draft to inspect the questions, alert recipient and exact configuration.</p>
         <div id="result" hidden>
-          <h3 id="title"></h3>
+          <h3 id="title" tabindex="-1"></h3>
+          <p class="small">Try sample answers to test the rule. Answers stay in this browser and no SMS is sent.</p>
           <div id="questions"></div>
           <div class="alert">
-            <strong>Sentinel • Reporting unit</strong>
+            <strong>Sentinel alert to the reporter</strong>
             <p id="rule"></p>
-            <small>Enables conditional alerts. A match can queue an SMS to the reporter.</small>
+            <output id="outcome" role="status"></output>
           </div>
           <details><summary>View XForm</summary><pre id="xml"></pre></details>
           <details><summary>View form properties and Sentinel settings</summary><pre id="settings"></pre></details>

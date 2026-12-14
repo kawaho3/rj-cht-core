@@ -20,18 +20,27 @@ const connect = ({ CHT_INSTANCE, CHT_USER, CHT_PASSWORD }) => {
     if (response.status === 404 && method === 'GET' && path.startsWith('/medic/form:')) {
       return null;
     }
-    check(response.ok, `${method} ${path} failed (HTTP ${response.status}).`);
+    if (!response.ok) {
+      const error = new Error(`${method} ${path} failed (HTTP ${response.status}).`);
+      error.status = response.status;
+      throw error;
+    }
     return response.json();
   };
   return { request, origin: target.origin };
 };
 
+const usesForm = (alerts, id) => Object.hasOwn(alerts, id) ||
+  Object.values(alerts).some(alert => alert?.form === id);
+
 const planInstall = async (bundle, { request, origin }) => {
   const reviewed = approve(bundle);
   check(isDeepStrictEqual(bundle, reviewed), 'The export was changed. Generate a new reviewed export.');
   const { id, xform, settings, fingerprint } = reviewed;
-  const session = await request('GET', '/_session');
-  check(session.userCtx?.roles?.includes('_admin'), 'A CHT server administrator must review this installation.');
+  const { userCtx } = await request('GET', '/_session');
+  check(typeof userCtx?.name === 'string' && userCtx.name.trim() &&
+    Array.isArray(userCtx.roles) && userCtx.roles.includes('_admin'),
+  'A named CHT server administrator must review this installation.');
   const result = await request('POST', '/api/v1/forms/validate', xform);
   check(result.ok === true, 'This instance rejected the XForm.');
   const path = `/medic/form:${id}`;
@@ -41,11 +50,12 @@ const planInstall = async (bundle, { request, origin }) => {
   const { transitions = {}, alerts = {} } = doc.settings;
   check(transitions?.constructor === Object && alerts?.constructor === Object,
     'This instance uses an unsupported settings format. Review it manually.');
-  check(!Object.hasOwn(alerts, id) && !Object.values(alerts).some(alert => alert?.form === id),
-    'An alert already uses that name or form.');
+  check(!usesForm(alerts, id), 'An alert already uses that name or form.');
+  check(transitions.conditional_alerts === undefined || typeof transitions.conditional_alerts === 'boolean',
+    'Review the existing conditional alert transition configuration manually.');
   check(!Object.keys(alerts).length || transitions.conditional_alerts === true,
     'Enabling this transition would activate existing alerts. Review those rules first.');
-  const token = digest(JSON.stringify([origin, session.userCtx.name, doc._rev, fingerprint]));
+  const token = digest(JSON.stringify([origin, userCtx.name, doc._rev, fingerprint]));
   const merged = {
     ...doc,
     settings: {
@@ -76,14 +86,19 @@ const install = async (bundle, client, approval) => {
     const saved = await request('PUT', '/medic/settings', merged);
     check(saved.ok, 'Settings write could not be confirmed.');
   } catch (error) {
-    // A lost response might mean the settings write succeeded. Never delete a form then.
+    // Only a revision conflict confirms the settings write was rejected. A timeout may still commit.
+    if (error.status !== 409) {
+      throw new Error(`Check ${path} and settings manually. ${error.message}`);
+    }
     let current;
     try {
       current = await request('GET', '/medic/settings');
     } catch {
       throw new Error(`Unable to confirm settings. Check ${path} manually. ${error.message}`);
     }
-    if (!current?.settings || current.settings.alerts?.[id]) {
+    const { alerts = {} } = current?.settings || {};
+    if (current?._id !== 'settings' || !current._rev || current.settings?.constructor !== Object ||
+        alerts?.constructor !== Object || usesForm(alerts, id)) {
       throw new Error(`Check ${path} and settings manually. ${error.message}`);
     }
     const removed = await Promise.resolve()

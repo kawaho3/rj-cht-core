@@ -18,7 +18,11 @@ Use `text`, `integer`, `decimal`, `date` or `yes/no`. Titles and labels are limi
 
 If the browser already has an available on-device LanguageModel, **Suggest wording with AI** can turn a rough request into this format. Check suggested fields, thresholds and messages. The editor makes no cloud model requests and works without a model. Suggestions pass through the same restricted parser. The parser rejects unsupported lines and never accepts raw code or XML.
 
-**Validate and preview** parses the generated XML and checks bindings, answer options, identifiers and the Sentinel settings. The preview illustrates the questions using browser controls. Test actual Enketo behavior in a disposable instance before rollout. Preview answers stay in the browser. Review the XForm and settings, check the review box, then export. An edit invalidates the previous review. The settings in the JSON are a fragment for a general report, never a complete replacement for an instance configuration.
+**Validate and preview** checks the XML model, question order, controls, answer labels and values, bindings and Sentinel settings. Use plain numbers for thresholds. The editor rejects thresholds that would change when converted to a JavaScript number.
+
+Try the stock count example with a date and 5 boxes, then change the count to 4. Only the second answer should match the alert. Sample answers stay in the browser and are excluded from the download. This preview tests the condition locally. Verify Enketo rendering and actual message routing in a disposable instance before rollout.
+
+Review the XForm and settings, check the review box, then export. An edit invalidates the previous review. The settings in the JSON are a fragment for a general report. Merge them with your existing configuration. Revalidate and export older drafts again if the installer reports that the export has changed.
 
 ## Review and install on a test instance
 
@@ -39,10 +43,18 @@ npm run form-builder -- install ~/Downloads/rj_stock_count.json --approve YOUR_A
 unset CHT_PASSWORD
 ```
 
-The digest binds approval to the export, server, administrator and current settings revision. It confirms deliberate review and is not an identity signature or independent second-person approval. The installer refuses to overwrite a form, reuse an alert or activate dormant rules. It adds one `form:rj_…` document and merges the alert and transition flag into the reviewed settings revision. A concurrent settings change causes a conflict. These are two database writes. If the second fails, the installer attempts to remove only its new form revision when the alert is absent. If confirmation is lost, inspect the form and settings before retrying.
+The digest binds approval to the export, server, named administrator and current settings revision. It records deliberate review by the installer. It provides no independent second-person approval. The installer refuses to overwrite a form, reuse an alert, change a custom transition configuration or activate dormant rules.
+
+The installer adds one `form:rj_…` document and merges the alert and transition flag into the reviewed settings revision. These are two database writes. On a settings revision conflict the installer rechecks current alerts and attempts to remove only its original form revision if no alert uses it. If confirmation is lost or another alert references the form, inspect the form and settings before retrying.
 
 Keep the exported XML, properties and settings changes in your maintained configuration project so future configuration uploads preserve them.
 
+To roll back, remove the new rule from the current settings and restore the previous transition flag if no other rule needs it. Verify that no alerts reference the form, then retire it using your normal form administration process. Preserve any submitted reports and inspect pending messages separately.
+
 ## Test
 
-`npm run test-form-builder` exercises generation, validation, local HTTP routes, the actual Sentinel conditional alert transition and the review and rollback paths. With Docker Compose, curl, jq and OpenSSL installed, `bash scripts/form-builder/test/instance.sh` also builds a fresh local stack, validates and installs a synthetic form, compares the full settings, rejects a duplicate and checks that Sentinel queues a local task only below the threshold. The script needs ports 8080 and 8443 free and removes its disposable volumes on exit.
+`npm run test-form-builder` exercises generation, validation, local HTTP routes, preview results against the Sentinel conditional alert transition and the review and rollback paths.
+
+With Docker Compose, curl, jq and OpenSSL installed, `bash scripts/form-builder/test/instance.sh` builds a fresh local stack. It validates and installs a synthetic form, compares the stored XML and full settings, checks both Enketo attachments, rejects a duplicate and checks that Sentinel queues a local task only below the threshold. The script needs ports 8080 and 8443 free and removes its disposable volumes on exit.
+
+For a trusted local build override such as the [proxy CA example](../../README.md#builds-behind-a-tls-inspecting-proxy), set `FORM_STUDIO_BUILD_OVERRIDE` to the file path. Pass `--no-build` only when the images were already built from the checkout.

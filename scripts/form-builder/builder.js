@@ -1,10 +1,12 @@
 const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const xml = require('xmlbuilder');
+const { numbers } = require('./public/rule');
 const { xml2js } = require('xml-js');
 
 const types = { text: 'string', integer: 'int', decimal: 'decimal', date: 'date', 'yes/no': 'string' };
 const operators = { 'at least': '>=', 'at most': '<=', 'greater than': '>', 'less than': '<', 'equal to': '===' };
+const plainNumber = new Intl.NumberFormat('en-US', { useGrouping: false, maximumSignificantDigits: 21 });
 const slug = label => label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 const digest = value => createHash('sha256').update(value).digest('hex');
 
@@ -12,6 +14,17 @@ const check = (ok, message) => {
   if (!ok) {
     throw new Error(message);
   }
+};
+
+const threshold = (raw, type) => {
+  const value = Number(raw);
+  const [whole, fraction = ''] = raw.split('.');
+  const canonical = whole.replace(/^(-?)0+(?=\d)/, '$1') + ('.' + fraction).replace(/0+$/, '').replace(/\.$/, '');
+  // Reject silent rounding before inserting the numeric literal into a Sentinel condition.
+  check(['decimal', 'integer'].includes(type) && Math.abs(value) <= Number.MAX_SAFE_INTEGER &&
+    plainNumber.format(value) === canonical && (type !== 'integer' || Number.isSafeInteger(value)),
+  'Use a numeric question and a matching threshold that can be represented without rounding.');
+  return value;
 };
 
 const parseDraft = draft => {
@@ -48,6 +61,7 @@ const parseDraft = draft => {
   check(message.trim() && message.length <= 160 && !/[{}<>\p{Cc}\p{Cf}]/u.test(message),
     'Use 1–160 characters of plain message text without markup, placeholders or control characters.');
   const ref = `doc.fields.${field.name}`;
+  const ruleInput = { field: field.name, operator: '===', value: test };
   let comparison;
   if (test === 'yes' || test === 'no') {
     check(field.type === 'yes/no', 'A yes or no rule needs a yes/no question.');
@@ -56,17 +70,17 @@ const parseDraft = draft => {
     check(/^(?:at least|at most|greater than|less than|equal to) -?\d+(?:\.\d+)?$/.test(test),
       'Use a supported comparison and a plain number.');
     const op = test.slice(0, test.lastIndexOf(' '));
-    const value = Number(test.slice(test.lastIndexOf(' ') + 1));
-    check(['decimal', 'integer'].includes(field.type) && Math.abs(value) <= Number.MAX_SAFE_INTEGER &&
-      (field.type !== 'integer' || Number.isInteger(value)), 'Use a numeric question and a matching finite threshold.');
-    // XML submissions may have string values. Never coerce missing answers, booleans or blanks to zero.
-    comparison = `(typeof ${ref} === "number" || (typeof ${ref} === "string" && ${ref}.trim() !== ""))` +
-      ` && Number.isFinite(Number(${ref})) && Number(${ref}) ${operators[op]} ${value}`;
+    ruleInput.value = threshold(test.slice(test.lastIndexOf(' ') + 1), field.type);
+    ruleInput.operator = operators[op];
+    // Only accept plain XML numbers. JavaScript conversion also accepts blanks, hex and exponents.
+    const { pattern, valid } = numbers[field.type];
+    comparison = `(typeof ${ref} === "number" || (typeof ${ref} === "string" && ${pattern}.test(${ref}.trim())))` +
+      ` && Number.${valid}(Number(${ref})) && Number(${ref}) ${ruleInput.operator} ${ruleInput.value}`;
   }
   const condition = `!!doc.fields && ${comparison}`;
   // This transition interprets occurrences of the form ID as a request for report history.
   check(!condition.includes(id), 'Rename the form to avoid a Sentinel report-history reference.');
-  return { id, title, fields, condition, message };
+  return { id, title, fields, condition, message, rule: ruleInput };
 };
 
 const createXform = ({ id, title, fields }) => {
@@ -105,27 +119,47 @@ const createXform = ({ id, title, fields }) => {
   return root.end({ pretty: true });
 };
 
+// Keep the XML children in order. Compact XML parsing groups controls by tag and can hide a swapped question.
+const element = (name, attributes, children) => ({
+  type: 'element', name,
+  ...(attributes && { attributes }),
+  ...(children && { elements: children }),
+});
+const textNode = (name, text) => element(name, null, [{ type: 'text', text }]);
+
 const validate = (plan, xform, settings) => {
   const { id, title, fields, condition, message } = plan;
-  const html = xml2js(xform, { compact: true, alwaysArray: ['bind', 'input', 'select1'] })['h:html'];
-  const head = html['h:head'];
-  const data = head.model.instance.data;
-  const binds = head.model.bind;
-  const body = html['h:body'];
-  const controls = [...(body.input || []), ...(body.select1 || [])];
-  check(head['h:title']._text === title && data._attributes.id === id && data.meta.instanceID &&
-    binds.length === fields.length + 1 && controls.length === fields.length &&
-    binds.at(-1)._attributes.nodeset === '/data/meta/instanceID' && binds.at(-1)._attributes['jr:preload'] === 'uid',
-  'The generated form model is invalid.');
-  for (const { name, type, required, label } of fields) {
-    const ref = `/data/${name}`;
-    const bind = binds.find(node => node._attributes.nodeset === ref)?._attributes;
-    const input = controls.find(node => node._attributes.ref === ref);
-    const options = input?.item?.map(item => item.value._text);
-    check(Object.hasOwn(data, name) && bind?.type === types[type] &&
-      bind.required === (required ? 'true()' : undefined) && input?.label._text === label &&
-      isDeepStrictEqual(options, type === 'yes/no' ? ['yes', 'no'] : undefined), `Invalid binding for ${label}.`);
-  }
+  const document = xml2js(xform);
+  const data = fields.map(field => element(field.name));
+  data.push(element('meta', { tag: 'hidden' }, [element('instanceID')]));
+  const instance = element('instance', null, [element('data', { id, version: '1' }, data)]);
+  const binds = fields.map(field => element('bind', {
+    nodeset: `/data/${field.name}`, type: types[field.type], ...(field.required && { required: 'true()' }),
+  }));
+  binds.push(element('bind', {
+    nodeset: '/data/meta/instanceID', type: 'string', readonly: 'true()', 'jr:preload': 'uid',
+  }));
+  const controls = fields.map(field => {
+    const ref = { ref: `/data/${field.name}` };
+    const label = textNode('label', field.label);
+    if (field.type === 'yes/no') {
+      return element('select1', ref, [
+        label,
+        element('item', null, [textNode('label', 'Yes'), textNode('value', 'yes')]),
+        element('item', null, [textNode('label', 'No'), textNode('value', 'no')]),
+      ]);
+    }
+    return element('input', ref, [label]);
+  });
+  const expected = element('h:html', {
+    xmlns: 'http://www.w3.org/2002/xforms',
+    'xmlns:h': 'http://www.w3.org/1999/xhtml',
+    'xmlns:jr': 'http://openrosa.org/javarosa',
+  }, [
+    element('h:head', null, [textNode('h:title', title), element('model', null, [instance, ...binds])]),
+    element('h:body', null, controls),
+  ]);
+  check(isDeepStrictEqual(document.elements, [expected]), 'The generated XForm does not match the reviewed draft.');
   check(isDeepStrictEqual(settings, {
     transitions: { conditional_alerts: true },
     alerts: { [id]: { form: id, condition, message, recipient: 'reporting_unit' } },
@@ -142,7 +176,7 @@ const build = draft => {
   };
   validate(plan, xform, settings);
   const properties = { title, context: { person: false, place: false } };
-  const output = { draft, id, fields, xform, properties, settings };
+  const output = { draft, id, fields, rule: plan.rule, xform, properties, settings };
   return { ...output, fingerprint: digest(JSON.stringify(output)) };
 };
 

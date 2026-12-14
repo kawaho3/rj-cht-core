@@ -32,7 +32,7 @@ const fixture = () => {
       }
       writes.push({ method, path, body });
       if (path === '/medic/settings' && client.conflict) {
-        throw new Error('Conflict');
+        throw Object.assign(new Error('Conflict'), { status: 409 });
       }
       return { ok: true, rev: '1-form' };
     },
@@ -84,6 +84,8 @@ describe('Form studio installation', () => {
     delete client.current.settings.alerts.rj_survey;
     client.current.settings.transitions.conditional_alerts = false;
     await assert.rejects(install(bundle, client, approval), /activate existing/);
+    client.current.settings.transitions.conditional_alerts = { disable: true };
+    await assert.rejects(install(bundle, client, approval), /transition configuration/);
     assert.equal(client.writes.length, 0);
   });
 
@@ -94,6 +96,45 @@ describe('Form studio installation', () => {
     await assert.rejects(install(bundle, client, approval), /rolled back/);
     assert.equal(client.writes[2].method, 'DELETE');
     assert.equal(client.writes[2].path, '/medic/form:rj_survey?rev=1-form');
+  });
+
+  it('requires a named administrator and binds review to that administrator', async () => {
+    const client = fixture();
+    const { approval } = await install(bundle, client);
+    const request = client.request;
+    for (const userCtx of [
+      { roles: ['_admin'] }, { name: 'admin', roles: 'not_admin' }, { name: 'other', roles: ['_admin'] },
+    ]) {
+      client.request = (method, path, body) => path === '/_session' ? { userCtx } : request(method, path, body);
+      await assert.rejects(install(bundle, client, approval), /administrator|Approval/);
+      if (userCtx.name !== 'other') {
+        await assert.rejects(install(bundle, client), /administrator/);
+      }
+      assert.equal(client.writes.length, 0);
+    }
+  });
+
+  it('preserves the form if a concurrent writer references it or the settings write was not confirmed', async () => {
+    for (const [status, alerts] of [
+      [409, { [bundle.id]: bundle.settings.alerts[bundle.id] }],
+      [409, { other: { form: bundle.id } }],
+      [409, null],
+      [503, {}],
+      [undefined, {}],
+    ]) {
+      const client = fixture();
+      const { approval } = await install(bundle, client);
+      const request = client.request;
+      client.request = (method, path, body) => {
+        if (method === 'PUT' && path === '/medic/settings') {
+          client.current.settings.alerts = alerts;
+          throw Object.assign(new Error('Write failed'), { status });
+        }
+        return request(method, path, body);
+      };
+      await assert.rejects(install(bundle, client, approval), /manually/);
+      assert.deepEqual(client.writes.map(write => write.method), ['PUT']);
+    }
   });
 
   it('requires an authenticated instance origin and protects non-local credentials', () => {

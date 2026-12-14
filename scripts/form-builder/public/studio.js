@@ -1,4 +1,4 @@
-/* global document, window, fetch, Blob, Option */
+/* global document, window, fetch, Blob, Option, matchesRule, validAnswer */
 'use strict';
 
 const byId = id => document.getElementById(id);
@@ -17,6 +17,8 @@ const reset = () => {
   byId('error').textContent = '';
   byId('state').textContent = 'Awaiting validation';
   byId('result').hidden = true;
+  byId('questions').replaceChildren();
+  byId('outcome').textContent = '';
   byId('empty').hidden = false;
   byId('result').querySelectorAll('details').forEach(item => item.open = false);
 };
@@ -32,7 +34,7 @@ const send = async (path, data) => {
   return result;
 };
 
-const question = ({ type, label, required }) => {
+const question = ({ name, type, label, required }) => {
   const row = document.createElement('label');
   row.className = 'field';
   const hint = document.createElement('small');
@@ -45,11 +47,38 @@ const question = ({ type, label, required }) => {
     input.step = type === 'decimal' ? 'any' : '1';
   }
   input.required = required;
+  input.name = name;
   input.autocomplete = 'off';
   row.append(label, hint, input);
   return row;
 };
 
+const testRule = () => {
+  const { rule, fields } = current;
+  const inputs = byId('questions').querySelectorAll('input,select');
+  const result = byId('outcome');
+  result.classList.remove('matches');
+  let matches = false;
+  for (const [index, input] of inputs.entries()) {
+    const { type, label } = fields[index];
+    const raw = input.value.trim();
+    if (input.validity.valueMissing) {
+      result.textContent = `Complete “${label}” to test the alert.`;
+      return;
+    }
+    if (!input.validity.valid || (raw && !validAnswer(type, raw))) {
+      result.textContent = `Check the ${type} answer for “${label}”.`;
+      return;
+    }
+    if (input.name === rule.field && raw !== '') {
+      matches = matchesRule(rule, type, raw);
+    }
+  }
+  result.classList.toggle('matches', matches);
+  result.textContent = matches ? 'Match · Sentinel would queue an SMS.' : 'No match · No SMS would be queued.';
+};
+
+byId('questions').addEventListener('input', testRule);
 draft.addEventListener('input', reset);
 byId('sample').onclick = () => {
   draft.value = example;
@@ -76,6 +105,11 @@ byId('preview').onclick = async () => {
     byId('state').textContent = 'Validated locally';
     byId('empty').hidden = true;
     byId('result').hidden = false;
+    testRule();
+    byId('title').focus({ preventScroll: true });
+    if (window.matchMedia('(max-width: 780px)').matches) {
+      byId('result').scrollIntoView({ block: 'start' });
+    }
   } catch (error) {
     if (version === revision) {
       byId('state').textContent = 'Needs correction';

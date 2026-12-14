@@ -4,6 +4,7 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { createApp } = require('../index');
 const { build, approve, parseDraft, validate } = require('../builder');
+const { matchesRule } = require('../public/rule');
 const config = require('../../../shared-libs/transitions/src/config');
 
 const draft = readFileSync(path.join(__dirname, '../public/index.html'), 'utf8').match(/<textarea[^>]*>([^<]+)/)[1];
@@ -44,6 +45,22 @@ describe('Form studio', () => {
     }
   });
 
+  it('rejects changed control types, labels, hidden values and unreviewed bindings', () => {
+    const { xform, settings } = build(draft);
+    const plan = parseDraft(draft);
+    for (const changed of [
+      xform.replaceAll('select1', 'input'),
+      xform.replace('>Yes<', '>No<'),
+      xform.replace('<people_present/>', '<people_present>4</people_present>'),
+      xform.replace('type="int"', 'type="int" readonly="true()"'),
+      xform.replace('<instanceID/>', '<instanceID>fixed</instanceID>'),
+      xform.replace('</h:body>', '<trigger/></h:body>'),
+    ]) {
+      assert.notEqual(changed, xform);
+      assert.throws(() => validate(plan, changed, settings));
+    }
+  });
+
   for (const [problem, bad] of [
     ['missing rule', draft.split('\n').slice(0, -1).join('\n')],
     ['unknown question', draft.replace('Follow up is', 'Other is')],
@@ -51,6 +68,8 @@ describe('Form studio', () => {
     ['reserved identifiers', draft.replace('Visit date', 'Meta')],
     ['incompatible answer', draft.replace('Follow up is', 'Visit date is')],
     ['invalid integer threshold', numeric.replace('4,', '4.5,')],
+    ['rounded integer threshold', numeric.replace('4,', '4.000000000000000001,')],
+    ['rounded decimal threshold', numeric.replace('an integer', 'a decimal').replace('4,', '3.999999999999999999,')],
     ['unrecognised code', numeric.replace('4,', '4 || true,')],
     ['template expression', draft.replace('Please', '{{doc.from}}')],
     ['arbitrary phone', draft.replace('the reporter', '+123456789')],
@@ -64,7 +83,7 @@ describe('Form studio', () => {
     });
   }
 
-  it('queues an actual Sentinel message only for matching valid reports', async () => {
+  it('keeps browser previews consistent with real Sentinel decisions for valid and invalid reports', async () => {
     const original = { ...config };
     let settings;
     config.init({ getAll: () => settings, get: key => settings[key] });
@@ -75,15 +94,30 @@ describe('Form studio', () => {
       for (const [source, fields, matches] of [
         [draft, { follow_up: 'yes' }, true],
         [draft, { follow_up: 'no' }, false],
+        [draft.replace('is yes,', 'is no,'), { follow_up: 'no' }, true],
+        [draft, {}, false],
         [numeric, { people_present: '4' }, true],
         [numeric, { people_present: 3 }, false],
+        [numeric, { people_present: '4.5' }, false],
+        [numeric, { people_present: 4.5 }, false],
+        [numeric, { people_present: '0x10' }, false],
+        [numeric, { people_present: '1e2' }, false],
+        [numeric.replace('at least', 'at most'), { people_present: 4 }, true],
+        [numeric.replace('at least', 'greater than'), { people_present: '4' }, false],
+        [numeric.replace('at least', 'equal to'), { people_present: '4' }, true],
+        [numeric.replace('at least', 'greater than'), { people_present: 5 }, true],
         [numeric, undefined, false],
         [decimal, { people_present: 4.2 }, true],
+        [decimal, { people_present: '4.5' }, false],
+        [decimal.replace('4.5,', '-0.05,'), { people_present: '-0.06' }, true],
+        [decimal, { people_present: '0x02' }, false],
         [decimal, { people_present: '  ' }, false],
         [decimal, { people_present: null }, false],
         [decimal, { people_present: false }, false],
       ]) {
         const output = build(source);
+        const field = output.fields.find(item => item.name === output.rule.field);
+        assert.equal(matchesRule(output.rule, field.type, fields?.[field.name]), matches);
         settings = output.settings;
         const doc = { type: 'data_record', content_type: 'xml', form: output.id, from: '+15555550123', fields };
         assert.equal(transition.filter({ doc, info: {} }), true);

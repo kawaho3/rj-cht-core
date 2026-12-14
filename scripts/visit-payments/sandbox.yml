@@ -1,0 +1,19 @@
+services:
+  payment-sandbox:
+    image: node:22.23.4-bookworm-slim
+    user: node
+    command: ["node", "/sandbox.js"]
+    read_only: true
+    volumes:
+      - ./scripts/visit-payments/sandbox.js:/sandbox.js:ro
+    environment:
+      VISIT_PAYMENT_MODE: ${VISIT_PAYMENT_MODE:?}
+      VISIT_PAYMENT_ACCOUNT_ID: ${VISIT_PAYMENT_ACCOUNT_ID:?}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:?}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:?}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:?}
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks:
+      - default
+      - loopback

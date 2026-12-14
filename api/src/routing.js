@@ -42,6 +42,7 @@ const contact = require('./controllers/contact');
 const person = require('./controllers/person');
 const place = require('./controllers/place');
 const report = require('./controllers/report');
+const visitPayments = require('./controllers/visit-payments');
 const { people, places } = require('@medic/contacts')(config, db, dataContext);
 const upgrade = require('./controllers/upgrade');
 const settings = require('./controllers/settings');
@@ -308,6 +309,7 @@ app.all('/medic{/{*any}}', (req, res, next) => {
   next();
 });
 
+app.use('/api/v1/visit-payments', visitPayments);
 app.get('/favicon.ico', faviconController.get);
 
 // saves CouchDB _session information as `userCtx` in the `req` object

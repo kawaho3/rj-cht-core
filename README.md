@@ -35,6 +35,8 @@ cp .env.example .env
 
 In `.env`, set `COUCHDB_PASSWORD` and `COUCHDB_SECRET` to separate values generated with `openssl rand -hex 24`. The password must be URL-safe because it is used in `COUCH_URL`.
 
+The optional [workspace subscription sandbox](scripts/workspaces/README.md) demonstrates isolated records, seat limits and signed billing events on a disposable local stack. It is disabled by default.
+
 ```sh
 docker compose -f docker-compose.local.yml config --quiet
 docker compose -f docker-compose.local.yml up -d --build

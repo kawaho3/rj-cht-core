@@ -42,26 +42,32 @@ const getDocument = async (database, id) => {
   }
 };
 
-const requireUser = async username => {
+// CHT marks the settings inactive and removes the login in separate writes.
+// Either write can finish first, including while a request is being retried.
+const hasActiveAccount = async username => {
   const id = PREFIXES.COUCH_USER + username;
-  const user = await getDocument(db.users, id);
-  if (user._id !== id || user.type !== 'user' || user.name !== username || user.inactive || user._deleted) {
-    throw notFound();
+  const matches = (doc, type) => doc._id === id && doc.type === type && doc.name === username &&
+    !doc.inactive && !doc._deleted;
+  try {
+    const [user, settings] = await Promise.all([db.users.get(id), db.medic.get(id)]);
+    return matches(user, 'user') && matches(settings, 'user-settings');
+  } catch (err) {
+    if (err.status === 404) {
+      return false;
+    }
+    throw err;
   }
 };
 
-const requireOwner = (doc, actor) => {
-  if (!actor || doc.owner !== actor) {
-    throw new PermissionError('Owner required');
+const requireAccess = async (actor, authorized) => {
+  if (!actor || !authorized || !(await hasActiveAccount(actor))) {
+    throw new PermissionError('Workspace access denied');
   }
 };
 
-const requireSeat = (doc, actor) => {
+const hasSeat = (doc, actor) => {
   const seat = doc.members.indexOf(actor);
-  const hasSeat = seat >= 0 && seat < doc.subscription.seats;
-  if (doc.subscription.status !== 'active' || !hasSeat) {
-    throw new PermissionError('Active seat required');
-  }
+  return doc.subscription.status === 'active' && seat >= 0 && seat < doc.subscription.seats;
 };
 
 const metadata = (id, { owner, members, subscription }) => {
@@ -96,7 +102,9 @@ const create = async body => {
   const { id, owner } = body;
   const key = workspaceDocId(id);
   validateUsername(owner);
-  await requireUser(owner);
+  if (!(await hasActiveAccount(owner))) {
+    throw notFound();
+  }
   const doc = {
     _id: key,
     owner,
@@ -117,7 +125,7 @@ const create = async body => {
 
 const get = async (id, actor) => {
   const doc = await getDocument(db.vault, workspaceDocId(id));
-  requireOwner(doc, actor);
+  await requireAccess(actor, doc.owner === actor);
   return metadata(id, doc);
 };
 
@@ -126,15 +134,16 @@ const addMember = async (id, actor, body) => {
   const { username } = body;
   validateUsername(username);
   const { doc } = await update(id, async workspace => {
-    requireOwner(workspace, actor);
-    requireSeat(workspace, actor);
+    await requireAccess(actor, workspace.owner === actor && hasSeat(workspace, actor));
     if (workspace.members.includes(username)) {
       return false;
     }
     if (workspace.members.length >= workspace.subscription.seats) {
       throw conflict();
     }
-    await requireUser(username);
+    if (!(await hasActiveAccount(username))) {
+      throw notFound();
+    }
     workspace.members.push(username);
     return true;
   });
@@ -143,8 +152,8 @@ const addMember = async (id, actor, body) => {
 
 const removeMember = async (id, actor, username) => {
   validateUsername(username);
-  const { doc } = await update(id, workspace => {
-    requireOwner(workspace, actor);
+  const { doc } = await update(id, async workspace => {
+    await requireAccess(actor, workspace.owner === actor);
     if (username === actor) {
       throw new PermissionError('Cannot remove owner');
     }
@@ -163,7 +172,7 @@ const getRecord = async (id, actor, recordId) => {
     throw new BadRequestError('Invalid record ID');
   }
   const doc = await getDocument(db.vault, workspaceDocId(id));
-  requireSeat(doc, actor);
+  await requireAccess(actor, hasSeat(doc, actor));
   const record = doc.records.find(item => item.id === recordId);
   if (!record) {
     throw notFound();
@@ -179,8 +188,8 @@ const putRecord = async (id, actor, recordId, body) => {
     throw new BadRequestError('Invalid record');
   }
   const record = { id: recordId, text };
-  await update(id, doc => {
-    requireSeat(doc, actor);
+  await update(id, async doc => {
+    await requireAccess(actor, hasSeat(doc, actor));
     const index = doc.records.findIndex(item => item.id === recordId);
     if (index >= 0) {
       doc.records[index] = record;

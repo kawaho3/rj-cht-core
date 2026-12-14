@@ -29,11 +29,13 @@ describe('Workspaces', () => {
 
   beforeEach(() => {
     sinon.stub(db.users, 'get').rejects({ status: 404 });
+    sinon.stub(db.medic, 'get').rejects({ status: 404 });
     for (const name of ['alice', 'bob', 'cara', 'inactive']) {
       const id = `org.couchdb.user:${name}`;
       db.users.get.withArgs(id).resolves({
         _id: id, type: 'user', name, roles: ['chw'], inactive: name === 'inactive'
       });
+      db.medic.get.withArgs(id).resolves({ _id: id, type: 'user-settings', name });
     }
 
     // Return independent snapshots and enforce CouchDB revision checks on competing writes.
@@ -72,6 +74,45 @@ describe('Workspaces', () => {
     await rejected(add('unknown'), 404);
     await rejected(add('inactive'), 404);
     expect((await add('bob')).members).to.deep.equal(['alice', 'bob']);
+  });
+
+  it('rejects enrollment when CHT user settings are inactive or missing despite a valid login', async () => {
+    const id = 'org.couchdb.user:bob';
+    db.medic.get.withArgs(id).resolves({ _id: id, type: 'user-settings', name: 'bob', inactive: true });
+    await rejected(service.create({ id: 'east', owner: 'bob' }), 404);
+    await activate();
+    await rejected(add('bob'), 404);
+    db.medic.get.withArgs(id).rejects({ status: 404 });
+    await rejected(add('bob'), 404);
+    expect((await service.get('east', 'alice')).members).to.deep.equal(['alice']);
+  });
+
+  it('denies inactive members and owners even if their sessions have not expired', async () => {
+    await activate();
+    await add('bob');
+    await write('bob', 'original');
+    const id = 'org.couchdb.user:bob';
+    db.medic.get.withArgs(id).resolves({ _id: id, type: 'user-settings', name: 'bob', inactive: true });
+    await rejected(read('bob'), 403);
+    await rejected(write('bob', 'disabled'), 403);
+    expect((await read('alice')).text).to.equal('original');
+    db.users.get.withArgs('org.couchdb.user:alice').rejects({ status: 404 });
+    await rejected(service.get('east', 'alice'), 403);
+    await rejected(service.removeMember('east', 'alice', 'bob'), 403);
+    await rejected(add('cara'), 403);
+    await rejected(read('alice'), 403);
+  });
+
+  it('rechecks the account after a write conflict and fails closed on a settings outage', async () => {
+    await activate();
+    await add('bob');
+    await write('alice', 'original');
+    const account = db.medic.get.withArgs('org.couchdb.user:bob');
+    conflictWith(() => account.rejects({ status: 404 }));
+    await rejected(write('bob', 'stale'), 403);
+    account.rejects(new Error('settings unavailable'));
+    await expect(write('bob', 'unverified')).to.be.rejectedWith('settings unavailable');
+    expect((await read('alice')).text).to.equal('original');
   });
 
   it('does not provision a missing workspace through reads, writes or subscription events', async () => {

@@ -4,7 +4,7 @@ This opt-in API prototype uses existing CHT accounts and a local payment simulat
 
 ## Run the demonstration
 
-From the repository root, use Node.js 22.23.4 and Docker Compose v2 with ports 8080 and 8443 free. The following Bash commands create a separate project with temporary credentials. The script creates three users and two workspaces. Exiting the subshell discards the project's databases and certificate, even on a failed assertion.
+From the repository root, use Node.js 22.23.4 and Docker Compose v2 with ports 8080 and 8443 free. The following Bash commands create a separate project with temporary credentials. The script creates four synthetic users and two workspaces. It races two requests for the last seat, delivers a signed event twice in parallel and marks one test user's settings inactive while the login remains valid. Exiting the subshell discards the project's databases and certificate, even on a failed assertion.
 
 ```bash
 (
@@ -39,6 +39,8 @@ Send uncompressed JSON with `Content-Type: application/json` for POST and PUT. A
 | `POST /subscription-events` | Signed snapshot below | The simulator updates the plan, seats and status. |
 
 The owner takes the first seat. The `solo` plan has one seat and `team` supports 1–25. On downgrade, earlier members keep their seats. Members beyond the limit regain access when seats become available. Only `active` subscriptions permit record access. Even the provisioning administrator needs a seat to use the record endpoints.
+
+Enrollment and access require both an active CouchDB login and matching active CHT user settings. The API checks both again on each workspace request and after a write conflict. If a member leaves, the owner can remove the membership to free the seat even after the account has been disabled.
 
 ## Signed snapshots
 

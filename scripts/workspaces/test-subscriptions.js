@@ -11,7 +11,7 @@ const {
 const admin = { username, password };
 const api = '/api/v1/workspaces';
 
-const request = async (user, method, path, status, data, headers = {}) => {
+const send = async (user, method, path, data, headers = {}) => {
   if (user) {
     headers.Authorization = 'Basic ' + Buffer.from(`${user.username}:${user.password}`).toString('base64');
   }
@@ -22,8 +22,13 @@ const request = async (user, method, path, status, data, headers = {}) => {
     redirect: 'error',
     signal: AbortSignal.timeout(15000),
   });
-  assert.equal(response.status, status, `${method} ${path} returned ${response.status}, expected ${status}`);
-  return response.json();
+  return { status: response.status, body: await response.json() };
+};
+
+const request = async (user, method, path, status, data, headers) => {
+  const result = await send(user, method, path, data, headers);
+  assert.equal(result.status, status, `${method} ${path} returned ${result.status}, expected ${status}`);
+  return result.body;
 };
 
 const createUser = async name => {
@@ -33,16 +38,35 @@ const createUser = async name => {
 };
 
 // Simulate a payment provider signing the exact wire bytes, independently of the API verifier.
-const deliver = async (event, expected, signedEvent = event) => {
+const deliver = async (event, status = 200, signedEvent = event) => {
   const timestamp = Math.floor(Date.now() / 1000);
   const mac = createHmac('sha256', secret).update(`${timestamp}.${JSON.stringify(signedEvent)}`).digest('hex');
-  const status = typeof expected === 'boolean' ? 200 : expected;
-  const result = await request(null, 'POST', `${api}/subscription-events`, status, event, {
+  return request(null, 'POST', `${api}/subscription-events`, status, event, {
     'X-Workspace-Signature': `t=${timestamp},v1=${mac}`,
   });
-  if (status === 200) {
-    assert.deepEqual(result, { applied: expected });
-  }
+};
+
+const claimLastSeat = async (owner, workspace, candidates) => {
+  const join = ({ username }) => send(owner, 'POST', `${workspace}/members`, { username });
+  const results = await Promise.all(candidates.map(join));
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  const winner = candidates[results.findIndex(r => r.status === 200)];
+  const loser = candidates[results.findIndex(r => r.status === 409)];
+  const roster = await request(owner, 'GET', workspace, 200);
+  assert.deepEqual(roster.members, [owner.username, winner.username]);
+  await request(loser, 'GET', `${workspace}/records/sample`, 403);
+  return winner;
+};
+
+const checkDeactivation = async (owner, member, record) => {
+  // Simulate a partially completed CHT deletion. The login is still valid.
+  const path = `/medic/org.couchdb.user:${member.username}`;
+  const settings = await request(admin, 'GET', path, 200);
+  await request(admin, 'PUT', path, 201, { ...settings, inactive: true });
+  assert.equal((await request(admin, 'GET', path, 200)).inactive, true);
+  await request(member, 'GET', record, 403);
+  await request(member, 'PUT', record, 403, { text: 'disabled' });
+  assert.deepEqual(await request(owner, 'GET', record, 200), { id: 'sample', text: 'alpha' });
 };
 
 const run = async () => {
@@ -55,7 +79,7 @@ const run = async () => {
   const b = `beta-${runId}`;
   const alice = await createUser(`alice-${runId}`);
   const bob = await createUser(`bob-${runId}`);
-  const member = await createUser(`member-${runId}`);
+  const candidates = [await createUser(`first-${runId}`), await createUser(`second-${runId}`)];
   const recordA = `${api}/${a}/records/sample`;
   const recordB = `${api}/${b}/records/sample`;
   const members = `${api}/${a}/members`;
@@ -68,21 +92,22 @@ const run = async () => {
   await request(admin, 'POST', api, 409, first);
   await request(admin, 'POST', api, 201, { id: b, owner: bob.username });
   await request(alice, 'PUT', recordA, 403, { text: 'pending' });
-  await addMember(member, 403);
+  await addMember(candidates[0], 403);
   console.log('Provisioned two pending workspaces. Only the administrator could provision them.');
 
   const team = { id: `team-${runId}`, workspace_id: a, version: 1, status: 'active', plan: 'team', seats: 2 };
   const solo = { ...team, id: `solo-${runId}`, workspace_id: b, plan: 'solo', seats: 1 };
   await deliver({ ...team, seats: 3 }, 401, team);
   await deliver({ ...solo, seats: 2 }, 400);
-  await deliver(team, true);
-  await deliver(team, false);
+  const deliveries = await Promise.all([deliver(team), deliver(team)]);
+  assert.deepEqual(deliveries.map(result => result.applied).sort(), [false, true]);
+  assert.deepEqual(await deliver(team), { applied: false });
   await deliver({ ...team, seats: 3 }, 409);
-  await deliver(solo, true);
-  await addMember(member, 200);
+  assert.deepEqual(await deliver(solo), { applied: true });
+  const member = await claimLastSeat(alice, `${api}/${a}`, candidates);
   await addMember(bob, 409);
   await request(bob, 'POST', `${api}/${b}/members`, 409, { username: member.username });
-  console.log('Verified signatures, duplicate delivery, conflicting versions and team and solo seat limits.');
+  console.log('Verified signatures, concurrent deliveries, conflicting versions and competing seat requests.');
 
   await request(member, 'PUT', recordA, 200, { text: 'alpha' });
   await request(bob, 'PUT', recordB, 200, { text: 'beta' });
@@ -96,16 +121,20 @@ const run = async () => {
   console.log('Verified isolated records with identical IDs and denied direct vault access.');
 
   const downgrade = { ...solo, id: `down-${runId}`, workspace_id: a, version: 2 };
-  await deliver(downgrade, true);
-  await deliver(team, false);
+  assert.deepEqual(await deliver(downgrade), { applied: true });
+  assert.deepEqual(await deliver(team), { applied: false });
   await request(member, 'GET', recordA, 403);
   await request(member, 'PUT', recordA, 403, { text: 'blocked' });
   assert.deepEqual(await request(alice, 'GET', recordA, 200), { id: 'sample', text: 'alpha' });
-  await deliver({ ...downgrade, id: `late-${runId}`, version: 3, status: 'past_due' }, true);
+  const late = { ...downgrade, id: `late-${runId}`, version: 3, status: 'past_due' };
+  assert.deepEqual(await deliver(late), { applied: true });
   await request(alice, 'GET', recordA, 403);
-  await deliver({ ...team, id: `renew-${runId}`, version: 4 }, true);
+  assert.deepEqual(await deliver({ ...team, id: `renew-${runId}`, version: 4 }), { applied: true });
   await request(member, 'GET', recordA, 200);
-  await deliver({ ...team, id: `cancel-${runId}`, version: 5, status: 'canceled' }, true);
+  await checkDeactivation(alice, member, recordA);
+  console.log('Verified that inactive accounts lose access even while their login remains valid.');
+  const canceled = { ...team, id: `cancel-${runId}`, version: 5, status: 'canceled' };
+  assert.deepEqual(await deliver(canceled), { applied: true });
   await request(alice, 'GET', recordA, 403);
   await request(bob, 'GET', recordB, 200);
   console.log('Verified downgrade, reordered delivery, past due, renewal and cancellation.');

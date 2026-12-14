@@ -1,0 +1,37 @@
+# Verified field sync for offline CHWs
+
+This opt-in extension to CHT replication implements the standalone `internal.core.v1` checkpoint API for R39-F01. Only one CHT deployment and its databases may serve a tenant. The server determines the tenant. Users cannot select one in a request.
+
+## Enable for a local test
+
+Follow the [standalone setup](../../README.md#run-locally). Set `RJ_FIELD_SYNC_TENANT_ID` in the private `.env` to a stable identifier of 1–64 ASCII letters, digits, hyphens or underscores. Generate an independent secret with `openssl rand -hex 32` and store the result as `RJ_FIELD_SYNC_SECRET`. Share both settings across API replicas for this deployment. Use different secrets for different deployments.
+
+```sh
+docker compose -f docker-compose.local.yml config --quiet
+docker compose -f docker-compose.local.yml up -d --build
+```
+
+Leave either value blank to keep the extension disabled. Invalid settings also disable it. To roll back, clear both settings and recreate the API container. Clients resume ordinary replication without sending checkpoints. Rotating the secret or changing the tenant invalidates old tickets and receipt lookups. Account for prior receipts in the deployment's retention and backup policy.
+
+Use HTTPS or localhost for Web Crypto. Create two synthetic offline CHW accounts with separate facilities through App Management. Supply their credentials through the environment as `RJ_FIELD_SYNC_USER`, `RJ_FIELD_SYNC_PASSWORD`, `RJ_OTHER_USER` and `RJ_OTHER_PASSWORD`. Run the smoke test with Node.js 22.23.4 from the repository root.
+
+```sh
+node scripts/ci/verify-field-sync.js
+```
+
+The script is restricted to loopback port 8080. It exercises authenticated control requests and SSE, checks account isolation and reports p95 and throughput for 512 receipt reads at concurrency 16. It does not run the webapp or load-test clinical replication. The standalone performance target is p95 below 180 ms and 500 control operations per second per API pod within 1.2 GB. Evaluate those limits on the target infrastructure.
+
+## Pull and resume
+
+1. The existing CHT permissions and purge rules supply the authorized revision list on `GET /api/v1/replication/get-ids`. Eligible users also receive `field_sync.key` and `field_sync.payload`. The key signs a versioned manifest for their account, contact, assigned facilities and roles.
+2. First boot and later pulls verify SHA-256 over the ordered JSON array of `[id, rev]` pairs and over the JSON sequence value. Partial downloads and failed writes abort the pull. Before saving progress the device checks that the exact revisions are present in local PouchDB, including conflict leaves. Normal CHT sync retries missing revisions on the next pull. Optional media continues to use its existing separate cache and retry policy.
+3. The device stores one non-replicating `_local/rj-field-sync-v1` record in the user's database. It posts only the v1 metadata to the [OpenAPI endpoint](openapi.yml) with the signed `Idempotency-Key`. No document IDs, clinical content, account identifiers or credentials belong in that payload. A pending receipt survives disconnection. After a fresh verified pull the client retries the same authorized key or replaces it with the newer manifest. It never blindly replays work from a former assignment.
+4. The server compiles the fixed three-step dependency graph. It compares the caller's existing replication health count and the CouchDB sequence, then commits `completed` or `refresh_required`. The latter means that the next pull should re-evaluate the manifest. Concurrent writes elsewhere in the database can change the sequence. The receipt covers the metadata comparison only. Clinical completeness, upload success and device integrity require separate checks.
+5. Read the receipt at its `Location` or append `/events` to stream progress. The event name is `com.vitatalent.r39.offline_first_chw_field_sync_hardening.v1`. Reconnect using the last one-based event ID. A fully consumed terminal stream returns 204. Repeat the same POST after interruption to restart unfinished work. Reading a receipt does not enqueue a job.
+
+## Operations and privacy
+
+- Each `rj_cht_core_core_f01_state_f01` document is stored in the restricted Sentinel database. CouchDB revision checks serialize the four writes per key. The signed event chain detects changes to the payload or history on read. Keep database access restricted and protect the signing secret. The deployment must manage retention of this pseudonymous metadata.
+- Both the webapp confirmation request and API control operations have a 350 ms budget. If confirmation is unavailable the verified local pull remains usable. The API returns a correlation ID and a retryable 503 for provider outages. Temporary 429 and 5xx storage responses have up to three jittered retries. Five failures within 30 seconds trip a process-local circuit with a recovery probe after 15 seconds. Unfinished work resumes on resubmission.
+- Use existing CHT Express metrics and API warnings to investigate interruptions. Local configuration is the feature flag. No external telemetry service receives these events.
+- Use synthetic data for local testing. This change leaves the existing PouchDB and CHT clinical transport in place. Production use with protected health information requires a separately provisioned isolated HIPAA environment, client-side R08 encryption, access controls, retention review and deployment-specific performance and security verification. This checkout does not provision those systems.

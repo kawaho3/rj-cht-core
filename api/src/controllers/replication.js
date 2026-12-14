@@ -1,12 +1,15 @@
 const replication = require('../services/replication/replication');
 const serverUtils = require('../server-utils');
+const fieldSync = require('../../../core/offline-first/offline_first_chw_field_sync_hardening_schema');
 
 module.exports = {
   getDocIds: async (req, res) => {
     try {
       const context = await replication.getContext(req.userCtx, res);
       const docIdsRevs = await replication.getDocIdsRevPairs(context.docIds);
+      const ticket = fieldSync.offer(req.userCtx, docIdsRevs, context.lastSeq);
       return res.json({
+        ...(ticket && { field_sync: ticket }),
         doc_ids_revs: docIdsRevs,
         warn_docs: context.warnDocIds.length,
         last_seq: context.lastSeq,

@@ -27,6 +27,8 @@ This snapshot is based on [CHT Core master at `4f27511`](https://github.com/medi
 
 Use Docker with Compose v2 to build all seven services from the checkout. The API and Sentinel images use Node.js 22.23.4. For host-side development use Node.js 22.23.4 or newer within the Node 22 release line and npm 10.9 or newer.
 
+For optional verification of offline webapp downloads, see [field sync checkpoints](core/offline-first/README.md).
+
 ```sh
 git clone https://github.com/kawaho3/rj-cht-core.git
 cd rj-cht-core

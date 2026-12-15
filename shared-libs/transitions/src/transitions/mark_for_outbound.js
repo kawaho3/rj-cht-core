@@ -25,6 +25,9 @@ const relevantTo = (doc) => {
   return Object.keys(pushes)
     .filter(key => {
       const conf = pushes[key];
+      if (outbound.webhook.isWebhook(conf)) {
+        return outbound.webhook.matches(conf, doc);
+      }
       return conf.relevant_to && vm.runInNewContext(conf.relevant_to, { doc });
     })
     .map(key => [pushes[key], key]);

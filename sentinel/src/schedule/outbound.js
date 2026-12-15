@@ -4,6 +4,7 @@ const db = require('../db');
 const logger = require('@medic/logger');
 const lineage = require('@medic/lineage')(Promise, db.medic);
 const outbound = require('@medic/outbound');
+const { webhook } = outbound;
 const infodocLib = require('@medic/infodoc');
 infodocLib.initLib(db.medic, db.sentinel);
 
@@ -132,6 +133,11 @@ const singlePush = (taskDoc, medicDoc, infoDoc, config, key) => Promise
       logger.warn(
         `Unable to push ${medicDoc._id} for ${key} because this outbound config no longer exists, clearing task`
       );
+      return removeConfigKeyFromTask(taskDoc, key);
+    }
+
+    // The record can have changed since it was queued. Never send an unrelated form.
+    if (webhook.isWebhook(config) && !webhook.matches(config, medicDoc)) {
       return removeConfigKeyFromTask(taskDoc, key);
     }
 

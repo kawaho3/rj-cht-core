@@ -67,6 +67,7 @@ const replicationLimitLogController = require('./controllers/replication-limit-l
 const replicationFailureLogController = require('./controllers/replication-failure-log');
 const replicationHealthController = require('./controllers/replication-health');
 const wellKnownController = require('./controllers/well-known');
+const workspaces = require('./controllers/workspaces');
 const connectedUserLog = require('./middleware/connected-user-log').log;
 const getLocale = require('./middleware/locale').getLocale;
 const startupLog = require('./services/setup/startup-log');
@@ -310,6 +311,9 @@ app.all('/medic{/{*any}}', (req, res, next) => {
 });
 
 app.get('/favicon.ico', faviconController.get);
+
+// Authenticate subscription events by signature before forwarding any headers to CouchDB.
+app.use('/api/v1/workspaces', workspaces);
 
 // saves CouchDB _session information as `userCtx` in the `req` object
 app.use(authorization.getUserCtx);

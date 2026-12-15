@@ -8,6 +8,9 @@ run_suite() {
   ./node_modules/.bin/mocha --fail-zero --forbid-only --forbid-pending "$@"
 }
 
+# Catch template and runner changes before the full browser matrix.
+run_suite webapp/tests/mocha/unit/testingtests/andra-bot.spec.js
+run_suite webapp/tests/mocha/unit/testingtests/test-shared-libs-runner.spec.js
 run_suite api/tests/mocha/middleware/authorization.spec.js
 run_suite api/tests/mocha/services/messaging.spec.js
 run_suite sentinel/tests/unit/schedule/index.spec.js
@@ -27,6 +30,16 @@ if [[ -f shared-libs/transitions/src/lib/followup-recall.js ]]; then
   run_suite shared-libs/transitions/test/unit/lib/followup-recall.spec.js
 fi
 
+if [[ -f api/src/controllers/workspaces.js ]]; then
+  run_suite api/tests/mocha/services/workspace-billing.spec.js
+  run_suite api/tests/mocha/services/workspaces.spec.js
+  run_suite api/tests/mocha/controllers/workspaces.spec.js
+fi
+if [[ -f scripts/form-builder/builder.js ]]; then
+  run_suite scripts/form-builder/test/builder.spec.js
+  run_suite scripts/form-builder/test/install.spec.js
+fi
+
 if [[ -d config/outpatient-followup ]]; then
   # The pack builder writes to the same archive as the default fixtures. Restore it even on failure.
   archive=api/build/default-docs
@@ -38,6 +51,7 @@ if [[ -d config/outpatient-followup ]]; then
     rmdir "$backup"
   }
   trap restore_archive EXIT
-  CHT_CONFIG_PACK=outpatient-followup ./scripts/build/build-config.sh
+  # Archive mode runs offline and rejects even a loopback IP in COUCH_URL.
+  (unset COUCH_URL; CHT_CONFIG_PACK=outpatient-followup ./scripts/build/build-config.sh)
   run_suite config/outpatient-followup/test/pack.spec.js
 fi

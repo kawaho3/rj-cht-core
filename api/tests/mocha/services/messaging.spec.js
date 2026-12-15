@@ -60,6 +60,26 @@ describe('messaging service', () => {
         chai.expect(normalize.args[0][1]).to.equal('123');
       });
     });
+
+    it('clears ineligible follow-up recalls and keeps ordinary messages in the batch', async () => {
+      const recall = {
+        _id: 'followup-recall:appt:2026-12-09:0',
+        tasks: [{ state: 'pending', messages: [{ uuid: 'reminder', to: '+12025550101', message: 'Recall' }] }],
+      };
+      sinon.stub(db.medic, 'query').resolves({ rows: [
+        { id: recall._id, value: { id: 'reminder', to: '+12025550101', content: 'Recall' } },
+        { id: 'other', value: { id: 'other' } },
+      ] });
+      sinon.stub(db.medic, 'get').withArgs(recall._id).resolves(recall);
+      const put = sinon.stub(db.medic, 'put').resolves();
+      const canDeliver = sinon.stub().resolves(false);
+      sinon.stub(config, 'getTransitionsLib').returns({ followupRecall: { canDeliver } });
+
+      chai.expect(await service.getOutgoingMessages()).to.deep.equal([{ id: 'other' }]);
+      chai.expect(canDeliver.calledOnceWithExactly(recall)).to.equal(true);
+      chai.expect(put.calledOnceWithExactly(recall)).to.equal(true);
+      chai.expect(recall.tasks[0].state).to.equal('cleared');
+    });
   });
 
   describe('updateMessageTaskStates', () => {
@@ -413,6 +433,29 @@ describe('messaging service', () => {
   });
 
   describe('send', () => {
+
+    it('blocks an ineligible recall on push and clears extra recipients on poll', async () => {
+      const id = 'followup-recall:appt:2026-12-09:0';
+      const msg = { uuid: 'reminder', to: '+12025550199', message: 'Recall' };
+      const makeTask = () => ({ state: 'pending', messages: [{ ...msg }] });
+      const recall = { _id: id, tasks: [makeTask()] };
+      sinon.stub(db.medic, 'get').resolves(recall);
+      sinon.stub(db.medic, 'put').resolves();
+      sinon.stub(db.medic, 'query').resolves({ rows: [{ id, value: { id: msg.uuid } }] });
+      sinon.stub(config, 'get').withArgs('sms').returns({ outgoing_service: 'africas-talking' });
+      const canDeliver = sinon.stub().resolves(false);
+      sinon.stub(config, 'getTransitionsLib').returns({ followupRecall: { canDeliver } });
+      const send = sinon.stub(africasTalking, 'send');
+      await service.send(id);
+      chai.expect(send.called).to.equal(false);
+      chai.expect(recall.tasks[0].state).to.equal('cleared');
+      recall.tasks = [makeTask()];
+      recall.scheduled_tasks = [makeTask()];
+      canDeliver.resolves(true);
+      chai.expect(await service.getOutgoingMessages()).to.deep.equal([]);
+      chai.expect(recall.tasks[0].state).to.equal('cleared');
+      chai.expect(recall.scheduled_tasks[0].state).to.equal('cleared');
+    });
 
     it('does nothing if no outgoing message service configured', () => {
       sinon.stub(db.medic, 'get');

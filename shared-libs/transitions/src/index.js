@@ -20,6 +20,7 @@ module.exports = (sourceDb, sourceConfig, sourceDataContext) => {
   return {
     date: require('./date'),
     dueTasks: require('./schedule/due_tasks'),
+    followupRecall: require('./lib/followup-recall'),
     getDeprecatedTransitions: transitions.getDeprecatedTransitions,
     getLoadingErrors: transitions.getLoadingErrors,
     infodoc: infodoc,

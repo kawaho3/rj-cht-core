@@ -25,6 +25,8 @@ For more information about the SMS exchange protocol between webapp and gateway,
 
 This snapshot is based on [CHT Core master at `4f27511`](https://github.com/medic/cht-core/commit/4f275112a5bb045194646ecc6dc9b2748ba26d1e). The [vendor manifest](vendor/MANIFEST.md) records the OpenRosa source and license.
 
+For isolated storage of client-encrypted XForm submissions, see the optional [dedicated zone](core/dedicated/README.md).
+
 Use Docker with Compose v2 to build all seven services from the checkout. The API and Sentinel images use Node.js 22.23.4. For host-side development use Node.js 22.23.4 or newer within the Node 22 release line and npm 10.9 or newer.
 
 ```sh

@@ -1,0 +1,27 @@
+# Optional local overlay. Keep certificate material and archives outside the checkout.
+services:
+  api:
+    environment:
+      RJ_PHI_TENANT_ID: ${RJ_PHI_TENANT_ID:?Set the isolated tenant id}
+    volumes:
+      - type: bind
+        source: ${RJ_PHI_KEYS:?Set an absolute directory containing only server keys}
+        target: /run/secrets/rj-phi
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${RJ_PHI_STORE:?Set an absolute, private storage directory}
+        target: /var/lib/rj-phi
+        bind:
+          create_host_path: false
+  nginx:
+    ports:
+      - "127.0.0.1:50051:50051"
+    volumes:
+      - type: bind
+        source: ./nginx/phi.stream-template
+        target: /etc/nginx/templates/phi.conf.stream-template
+        read_only: true
+        bind:
+          create_host_path: false

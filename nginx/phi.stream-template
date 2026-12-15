@@ -1,0 +1,9 @@
+# TCP pass-through preserves end-to-end mutual TLS between the R08 client and API.
+server {
+    listen 50051;
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $zone_api api:50051;
+    proxy_pass $zone_api;
+    proxy_connect_timeout 1500ms;
+    proxy_timeout 30s;
+}

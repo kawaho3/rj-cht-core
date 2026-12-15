@@ -65,3 +65,4 @@ release-notes.md
 /scripts/build/helm/values.yaml
 /api/vendor/
 /sentinel/vendor/
+/config/outpatient-followup/app_settings.json

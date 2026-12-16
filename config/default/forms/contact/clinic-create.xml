@@ -63,13 +63,13 @@
             <value>Household</value>
           </text>
           <text id="generated_name-0">
-            <value><output value=" /data/init/contact_name "/>'s Health Facility</value>
+            <value>{name}'s Health Facility</value>
           </text>
           <text id="generated_name-1">
-            <value><output value=" /data/init/contact_name "/>'s Area</value>
+            <value>{name}'s Area</value>
           </text>
           <text id="generated_name-2">
-            <value><output value=" /data/init/contact_name "/>'s Household</value>
+            <value>{name}'s Household</value>
           </text>
           <text id="translate_name_label-0">
             <value>Name</value>
@@ -214,13 +214,13 @@ DOB ISO: <output value=" /data/contact/ephemeral_dob/dob_iso "/></value>
             <value>क्षेत्र</value>
           </text>
           <text id="generated_name-0">
-            <value><output value=" /data/init/contact_name "/> का ज़िला</value>
+            <value>{name} का ज़िला</value>
           </text>
           <text id="generated_name-1">
-            <value><output value=" /data/init/contact_name "/> का स्वास्थ्य केंद्र</value>
+            <value>{name} का स्वास्थ्य केंद्र</value>
           </text>
           <text id="generated_name-2">
-            <value><output value=" /data/init/contact_name "/> का क्षेत्र</value>
+            <value>{name} का क्षेत्र</value>
           </text>
           <text id="translate_name_label-0">
             <value>नाम</value>
@@ -372,13 +372,13 @@ DOB ISO: <output value=" /data/contact/ephemeral_dob/dob_iso "/></value>
             <value>Daerah</value>
           </text>
           <text id="generated_name-0">
-            <value> Kabupaten <output value=" /data/init/contact_name "/></value>
+            <value>Kabupaten {name}</value>
           </text>
           <text id="generated_name-1">
-            <value> Fasilitas Kesehatan <output value=" /data/init/contact_name "/></value>
+            <value>Fasilitas Kesehatan {name}</value>
           </text>
           <text id="generated_name-2">
-            <value> Daerah <output value=" /data/init/contact_name "/></value>
+            <value>Daerah {name}</value>
           </text>
           <text id="translate_name_label-0">
             <value>Nama</value>
@@ -530,13 +530,13 @@ DOB ISO: <output value=" /data/contact/ephemeral_dob/dob_iso "/></value>
             <value>Eneo</value>
           </text>
           <text id="generated_name-0">
-            <value> WIlaya ya  <output value=" /data/init/contact_name "/></value>
+            <value>WIlaya ya {name}</value>
           </text>
           <text id="generated_name-1">
-            <value> Kituo cha afya cha  <output value=" /data/init/contact_name "/></value>
+            <value>Kituo cha afya cha {name}</value>
           </text>
           <text id="generated_name-2">
-            <value> Eneo ya  <output value=" /data/init/contact_name "/></value>
+            <value>Eneo ya {name}</value>
           </text>
           <text id="translate_name_label-0">
             <value>Jina</value>
@@ -688,13 +688,13 @@ DOB ISO: <output value=" /data/contact/ephemeral_dob/dob_iso "/></value>
             <value>क्षेत्र</value>
           </text>
           <text id="generated_name-0">
-            <value><output value=" /data/init/contact_name "/>को जिल्ला</value>
+            <value>{name}को जिल्ला</value>
           </text>
           <text id="generated_name-1">
-            <value><output value=" /data/init/contact_name "/>को स्वास्थ्य केन्द्र</value>
+            <value>{name}को स्वास्थ्य केन्द्र</value>
           </text>
           <text id="generated_name-2">
-            <value><output value=" /data/init/contact_name "/>को क्षेत्र</value>
+            <value>{name}को क्षेत्र</value>
           </text>
           <text id="translate_name_label-0">
             <value>नाम</value>
@@ -846,13 +846,13 @@ DOB ISO: <output value=" /data/contact/ephemeral_dob/dob_iso "/></value>
             <value>Zone</value>
           </text>
           <text id="generated_name-0">
-            <value> District de <output value=" /data/init/contact_name "/></value>
+            <value>District de {name}</value>
           </text>
           <text id="generated_name-1">
-            <value> Centre de santé de <output value=" /data/init/contact_name "/></value>
+            <value>Centre de santé de {name}</value>
           </text>
           <text id="generated_name-2">
-            <value> Zone de <output value=" /data/init/contact_name "/></value>
+            <value>Zone de {name}</value>
           </text>
           <text id="translate_name_label-0">
             <value>Nom</value>
@@ -1175,7 +1175,7 @@ DOB ISO: <output value=" /data/contact/ephemeral_dob/dob_iso "/></value>
       <bind nodeset="/data/init/place_type" type="string"/>
       <bind nodeset="/data/init/place_type_translation" type="string" calculate="jr:choice-name( /data/init/place_type ,' /data/init/place_type ')"/>
       <bind nodeset="/data/init/generated_name" type="string"/>
-      <bind nodeset="/data/init/generated_name_translation" type="string" calculate="jr:choice-name( /data/init/generated_name ,' /data/init/generated_name ')"/>
+      <bind nodeset="/data/init/generated_name_translation" type="string" calculate="concat(substring-before(jr:choice-name( /data/init/generated_name ,' /data/init/generated_name '), '{name}'),  /data/init/contact_name , substring-after(jr:choice-name( /data/init/generated_name ,' /data/init/generated_name '), '{name}'))"/>
       <bind nodeset="/data/contact" relevant="selected( /data/init/create_new_person ,'new_person')"/>
       <bind nodeset="/data/contact/parent" type="string"/>
       <bind nodeset="/data/contact/type" type="string"/>

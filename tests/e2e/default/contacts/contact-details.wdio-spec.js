@@ -166,7 +166,7 @@ describe('Contact details page.', () => {
       const { errorMessage, url, username, errorStack } = await commonPage.getErrorLog();
 
       expect(username).to.equal(constants.USERNAME);
-      expect(url).to.equal(constants.API_HOST);
+      expect(url).to.equal(new URL(constants.BASE_URL).hostname);
       expect(errorMessage).to.equal('Error fetching people');
       expect(await errorStack.isDisplayed()).to.be.true;
       expect(await errorStack.getText()).to

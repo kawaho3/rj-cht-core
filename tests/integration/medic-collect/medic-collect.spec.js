@@ -1,6 +1,6 @@
 const assert = require('chai').assert;
 const utils = require('@utils');
-const host = 'localhost';
+const { BASE_URL } = require('@constants');
 const db = utils.db;
 const { HTTP_HEADERS } = require('@medic/constants');
 
@@ -71,8 +71,7 @@ describe('medic-collect', () => {
 const getForms = ({ auth, userAgent }) => {
   const headers = {
     [HTTP_HEADERS.OPENROSA_VERSION]: '1.0',
-    Date: new Date().toISOString(),
-    Host: host
+    Date: new Date().toISOString()
   };
   if (userAgent) {
     headers['User-Agent'] = 'Dalvik/1.6.0 (Linux; U; Android 4.4.2; TECNO-Y4 Build/KOT49H) ' +
@@ -105,6 +104,6 @@ const MY_COLLECT_FORM_RESPONSE = `<?xml version="1.0" encoding="UTF-8"?>
   <xform>
     <formID>MY-COLLECT-FORM</formID>
     <hash>md5:7f356568a6096ef8589aef17ccc0ac27</hash>
-    <downloadUrl>https://${host}/api/v1/forms/MY-COLLECT-FORM.xml</downloadUrl>
+    <downloadUrl>${BASE_URL}/api/v1/forms/MY-COLLECT-FORM.xml</downloadUrl>
   </xform>
 </xforms>`;

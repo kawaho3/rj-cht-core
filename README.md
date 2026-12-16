@@ -1,7 +1,7 @@
 # RJ CHT Core
 
 ![GitHub license](https://img.shields.io/github/license/kawaho3/rj-cht-core)
-![Build Status](https://github.com/kawaho3/rj-cht-core/actions/workflows/ci-standalone-verify.yml/badge.svg)
+![Build Status](https://github.com/kawaho3/rj-cht-core/actions/workflows/build.yml/badge.svg)
 [![DPG Badge](https://img.shields.io/badge/Verified-DPG-3333AB?logo=data:image/svg%2bxml;base64,PHN2ZyB3aWR0aD0iMzEiIGhlaWdodD0iMzMiIHZpZXdCb3g9IjAgMCAzMSAzMyIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTE0LjIwMDggMjEuMzY3OEwxMC4xNzM2IDE4LjAxMjRMMTEuNTIxOSAxNi40MDAzTDEzLjk5MjggMTguNDU5TDE5LjYyNjkgMTIuMjExMUwyMS4xOTA5IDEzLjYxNkwxNC4yMDA4IDIxLjM2NzhaTTI0LjYyNDEgOS4zNTEyN0wyNC44MDcxIDMuMDcyOTdMMTguODgxIDUuMTg2NjJMMTUuMzMxNCAtMi4zMzA4MmUtMDVMMTEuNzgyMSA1LjE4NjYyTDUuODU2MDEgMy4wNzI5N0w2LjAzOTA2IDkuMzUxMjdMMCAxMS4xMTc3TDMuODQ1MjEgMTYuMDg5NUwwIDIxLjA2MTJMNi4wMzkwNiAyMi44Mjc3TDUuODU2MDEgMjkuMTA2TDExLjc4MjEgMjYuOTkyM0wxNS4zMzE0IDMyLjE3OUwxOC44ODEgMjYuOTkyM0wyNC44MDcxIDI5LjEwNkwyNC42MjQxIDIyLjgyNzdMMzAuNjYzMSAyMS4wNjEyTDI2LjgxNzYgMTYuMDg5NUwzMC42NjMxIDExLjExNzdMMjQuNjI0MSA5LjM1MTI3WiIgZmlsbD0id2hpdGUiLz4KPC9zdmc+Cg==)](https://www.digitalpublicgoods.net/r/community-health-toolkit)
 [![Discourse](https://img.shields.io/badge/discourse-join-blue)](https://forum.communityhealthtoolkit.org/)
 
@@ -24,6 +24,16 @@ Mobile and web applications built with the Core Framework support a team-based a
 For more information about CHT's architecture and how the pieces fit together, see [Architecture Overview](https://docs.communityhealthtoolkit.org/technical-overview/architecture/).
 For more information about the format of docs in the database, see [Database Schema](https://docs.communityhealthtoolkit.org/technical-overview/data/db-schema/).
 For more information about the SMS exchange protocol between webapp and gateway, see [Message States](https://docs.communityhealthtoolkit.org/apps/guides/messaging/sms-states/).
+
+## Continuous integration
+
+Start with [the feature checklist on tracker #1](https://github.com/kawaho3/rj-cht-core/issues/1) and the [local test commands and merge instructions](scripts/ci/PR_CHECKLIST.md).
+
+**Build and test** runs for PRs to `main`, pushes to `main`, merge groups and manual runs. Open **Actions → Build and test → Summary** for the **PR quality gate**. Each required group must succeed. The summary explains failures, cancellations and blocked jobs.
+
+- **Standalone verification** runs inside this workflow. It checks dependencies, Compose, lint, test selection, feature regressions, server and browser units, infrastructure services and API integration. A failed suite stays red while independent suites continue.
+- **Build and test** builds production assets and seven Docker images. Only the Docker and Kubernetes integration, WebdriverIO, visual and performance jobs need the image archive. Configuration tests, form integration, docs and translations can run independently. A failed image build blocks the dependent groups. Rerun all jobs if the two-day image archive has expired.
+- PRs use local images and read-only permissions. Release publishing and upgrades from published builds require an upstream release environment. Outgoing Africa’s Talking tests require a sandbox key. Apdex needs an explicitly configured instance. These checks are outside PR coverage. Visual tests select cases by screen size and save screenshots for inspection.
 
 ## Run locally
 

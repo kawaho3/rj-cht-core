@@ -18,8 +18,9 @@ const { generateScreenshot } = require('@utils/screenshots');
 
 const hamburgerMenuSelectors = {
   hamburgerMenu: () => $('aria/Application menu'),
-  closeSideBarMenu: () => $('.panel-header-close'),
-  sideBarMenuTitle: () => $('aria/Menu'),
+  sidebar: () => $('mm-sidebar-menu mat-sidenav.mat-drawer-opened'),
+  sidebarTransition: () => $('mm-sidebar-menu mat-sidenav.mat-drawer-animating'),
+  closeSideBarMenu: () => $('mm-sidebar-menu mat-sidenav.mat-drawer-opened .panel-header-close'),
   appManagementButton: () => $('aria/App Management'),
   syncButton: () => $('aria/Sync now'),
   syncSuccess: () => $('aria/All reports synced'),
@@ -69,8 +70,11 @@ const userSettingsSelectors = {
 
 const getJsonErrorText = async () => await $('pre').getText();
 
+const waitForSidebarTransition = () => hamburgerMenuSelectors.sidebarTransition().waitForExist({ reverse: true });
+
 const isHamburgerMenuOpen = async () => {
-  return await hamburgerMenuSelectors.closeSideBarMenu().isDisplayed();
+  await waitForSidebarTransition();
+  return hamburgerMenuSelectors.sidebar().isExisting();
 };
 
 const openHamburgerMenu = async () => {
@@ -78,16 +82,17 @@ const openHamburgerMenu = async () => {
     await closeFastActionList();
     await closeReloadModal(false);
     await hamburgerMenuSelectors.hamburgerMenu().click();
-    await browser.pause(ELEMENT_DISPLAY_PAUSE);
   }
   await hamburgerMenuSelectors.closeSideBarMenu().waitForDisplayed();
+  await waitForSidebarTransition();
 };
 
 const closeHamburgerMenu = async () => {
   if (await isHamburgerMenuOpen()) {
     await hamburgerMenuSelectors.closeSideBarMenu().click();
   }
-  await hamburgerMenuSelectors.sideBarMenuTitle().waitForDisplayed({ reverse: true });
+  await hamburgerMenuSelectors.sidebar().waitForExist({ reverse: true });
+  await waitForSidebarTransition();
 };
 
 const openMoreOptionsMenu = async () => {
@@ -197,22 +202,22 @@ const clickFastActionById = async (id) => {
   await fabSelectors.fastActionById(id).click();
 };
 
-/**
- * There are two FABs, one for desktop and another for mobile. This finds the visible FAB.
- * @returns {Promise<HTMLElement>}
- */
-const findVisibleFAB = async () => {
-  for (const button of await fabSelectors.fastActionFAB()) {
-    if (await button.isDisplayed()) {
-      return button;
+// Desktop and mobile triggers share a selector. Wait for the active one before clicking.
+const clickVisibleFAB = async () => {
+  const button = await browser.waitUntil(async () => {
+    for (const candidate of await fabSelectors.fastActionFAB()) {
+      if (await candidate.isClickable()) {
+        return candidate;
+      }
     }
-  }
+  }, { timeoutMsg: 'No fast action button became clickable' });
+  await button.click();
 };
 
 const clickFastActionFAB = async ({ actionId, waitForList }) => {
   await closeHamburgerMenu();
   waitForList = waitForList === undefined ? await fabSelectors.multipleActions().isExisting() : waitForList;
-  (await findVisibleFAB())?.click();
+  await clickVisibleFAB();
   if (waitForList) {
     await clickFastActionById(actionId);
   }
@@ -220,7 +225,7 @@ const clickFastActionFAB = async ({ actionId, waitForList }) => {
 
 const getFastActionItemsLabels = async () => {
   await closeHamburgerMenu();
-  (await findVisibleFAB())?.click();
+  await clickVisibleFAB();
 
   await browser.pause(ELEMENT_DISPLAY_PAUSE);
   await fabSelectors.fastActionListContainer().waitForDisplayed();
@@ -267,7 +272,11 @@ const openFastActionReport = async (formId, rightSideAction = true) => {
 const getFastActionFABTextById = async (actionId) => {
   await clickFastActionFAB({ actionId, waitForList: false });
   await fabSelectors.fastActionListContainer().waitForDisplayed();
-  return await fabSelectors.fastActionById(actionId).getText();
+  const label = fabSelectors.fastActionById(actionId).$('.fast-action-item-label');
+  await label.waitForDisplayed();
+  return browser.waitUntil(async () => (await label.getText()).trim(), {
+    timeoutMsg: `No label was displayed for fast action ${actionId}`,
+  });
 };
 
 const getFastActionFlatText = async () => {
@@ -279,6 +288,7 @@ const getFastActionFlatText = async () => {
 const closeFastActionList = async () => {
   if (await fabSelectors.fastActionListContainer().isDisplayed()) {
     await fabSelectors.fastActionListCloseButton().click();
+    await fabSelectors.fastActionListContainer().waitForExist({ reverse: true });
   }
 };
 

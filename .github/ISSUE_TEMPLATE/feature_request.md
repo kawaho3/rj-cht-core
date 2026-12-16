@@ -13,6 +13,10 @@ assignees: ''
 **Describe the solution you'd like**
 <!-- A clear and concise description of what you want to happen. -->
 
+**How will we know it works?**
+
+Describe the expected result, who may use it, one denied or invalid case and how it should recover from failure. Link the relevant scenarios from [tracker #1](https://github.com/kawaho3/rj-cht-core/issues/1). Use synthetic examples.
+
 **Describe alternatives you've considered**
 <!-- A clear and concise description of any alternative solutions or features you've considered. -->
 

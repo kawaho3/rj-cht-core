@@ -12,116 +12,114 @@ const SECRETLINT = path.resolve(__dirname, '../../../../../node_modules/.bin/sec
 const KEYWORDS = ['password', 'passwd', 'pass', 'token', 'secret', 'api_key', 'api-key'];
 const SAFE_VALUES = ['***', '[REDACTED]', '****'];
 
-const runSecretlint = (line) => {
+// Batch CLI startup, but keep an independent file and assertion for every example.
+const scan = (examples, expectedStatus) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'secretlint-test-'));
   try {
-    const logFile = path.join(tmpDir, 'test.log');
-    fs.writeFileSync(logFile, line + '\n', 'utf8');
-    const result = spawnSync(SECRETLINT, ['--secretlintrc', SECRETLINTRC, logFile], { stdio: 'pipe' });
-    return { flagged: result.status !== 0, stdout: result.stdout.toString() };
+    const files = examples.map(({ line }, i) => {
+      const file = path.join(tmpDir, `${i}.log`);
+      fs.writeFileSync(file, line + '\n', 'utf8');
+      return file;
+    });
+    const result = spawnSync(SECRETLINT, ['--secretlintrc', SECRETLINTRC, '--format', 'json', ...files], {
+      encoding: 'utf8',
+      timeout: 8000,
+    });
+    if (result.error) {
+      throw result.error;
+    }
+    expect(result.status, result.stderr).to.equal(expectedStatus);
+    const reports = new Map(JSON.parse(result.stdout).map(report => [report.filePath, report.messages]));
+    expect([...reports.keys()]).to.have.members(files);
+    examples.forEach((example, i) => {
+      example.messages = reports.get(files[i]);
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 };
 
 describe('scripts/ci/.secretlintrc.json', () => {
-  before(() => {
+  const clean = [];
+  const flagged = [];
+  const check = (title, line, shouldFlag) => {
+    const example = { line };
+    (shouldFlag ? flagged : clean).push(example);
+    it(title, () => {
+      if (shouldFlag) {
+        expect(example.messages.some(message => message.severity === 'error')).to.be.true;
+      } else {
+        expect(example.messages).to.deep.equal([]);
+      }
+    });
+  };
+
+  before(function() {
+    this.timeout(20000);
     expect(fs.existsSync(SECRETLINT), `secretlint binary not found at ${SECRETLINT}`).to.be.true;
+    scan(clean, 0);
+    scan(flagged, 1);
   });
 
   describe('query parameter rule', () => {
     for (const kw of KEYWORDS) {
-      it(`flags ?${kw}=realvalue`, () => {
-        const { flagged, stdout } = runSecretlint(`2024-01-01 GET /api?${kw}=realvalue123`);
-        expect(flagged).to.be.true;
-        expect(stdout).to.include('error');
-      });
+      check(`flags ?${kw}=realvalue`, `2024-01-01 GET /api?${kw}=realvalue123`, true);
     }
     for (const kw of KEYWORDS) {
       for (const safe of SAFE_VALUES) {
-        it(`does not flag ?${kw}=${safe}`, () => {
-          expect(runSecretlint(`2024-01-01 GET /api?${kw}=${safe}`).flagged).to.be.false;
-        });
+        check(`does not flag ?${kw}=${safe}`, `2024-01-01 GET /api?${kw}=${safe}`, false);
       }
     }
-    it('flags ?password=* (single asterisk is not a mask)', () => {
-      const { flagged, stdout } = runSecretlint('2024-01-01 GET /api?password=*');
-      expect(flagged).to.be.true;
-      expect(stdout).to.include('error');
-    });
+    check('flags ?password=* (single asterisk is not a mask)', '2024-01-01 GET /api?password=*', true);
   });
 
   describe('JSON key/value rule', () => {
     for (const kw of KEYWORDS) {
-      it(`flags {"${kw}":"realvalue"}`, () => {
-        const { flagged, stdout } = runSecretlint(`2024-01-01 INFO: {"${kw}":"realvalue123"}`);
-        expect(flagged).to.be.true;
-        expect(stdout).to.include('error');
-      });
+      check(`flags {"${kw}":"realvalue"}`, `2024-01-01 INFO: {"${kw}":"realvalue123"}`, true);
     }
     for (const kw of KEYWORDS) {
       for (const safe of SAFE_VALUES) {
-        it(`does not flag {"${kw}":"${safe}"}`, () => {
-          expect(runSecretlint(`2024-01-01 INFO: {"${kw}":"${safe}"}`).flagged).to.be.false;
-        });
+        check(`does not flag {"${kw}":"${safe}"}`, `2024-01-01 INFO: {"${kw}":"${safe}"}`, false);
       }
     }
-    it('flags {"password":"*"} (single asterisk is not a mask)', () => {
-      const { flagged, stdout } = runSecretlint('2024-01-01 INFO: {"password":"*"}');
-      expect(flagged).to.be.true;
-      expect(stdout).to.include('error');
-    });
+    check('flags {"password":"*"} (single asterisk is not a mask)', '2024-01-01 INFO: {"password":"*"}', true);
   });
 
   describe('user:pass@host URL rule', () => {
-    it('flags http://user:pass@couchdb:5984', () => {
-      const { flagged, stdout } = runSecretlint('2024-01-01 INFO: http://admin:mysecret@couchdb:5984/medic');
-      expect(flagged).to.be.true;
-      expect(stdout).to.include('error');
-    });
-    it('flags couchdb://user:pass@localhost (preset basicauth rule misses localhost)', () => {
-      const { flagged, stdout } = runSecretlint('2024-01-01 INFO: couchdb://user:pass@localhost:5984');
-      expect(flagged).to.be.true;
-      expect(stdout).to.include('error');
-    });
-    it('does not flag URL without credentials', () => {
-      expect(runSecretlint('2024-01-01 INFO: GET http://localhost:5984/medic').flagged).to.be.false;
-    });
-    it('does not flag URL with user but no password', () => {
-      expect(runSecretlint('2024-01-01 INFO: connecting http://admin@host').flagged).to.be.false;
-    });
+    check(
+      'flags http://user:pass@couchdb:5984',
+      '2024-01-01 INFO: http://admin:mysecret@couchdb:5984/medic',
+      true
+    );
+    check(
+      'flags couchdb://user:pass@localhost (preset basicauth rule misses localhost)',
+      '2024-01-01 INFO: couchdb://user:pass@localhost:5984',
+      true
+    );
+    check('does not flag URL without credentials', '2024-01-01 INFO: GET http://localhost:5984/medic', false);
+    check('does not flag URL with user but no password', '2024-01-01 INFO: connecting http://admin@host', false);
   });
 
   describe('Authorization header rule', () => {
-    it('flags Authorization: Basic token', () => {
-      const { flagged, stdout } = runSecretlint('2024-01-01 INFO: Authorization: Basic dXNlcjpwYXNz');
-      expect(flagged).to.be.true;
-      expect(stdout).to.include('error');
-    });
-    it('flags Authorization: Token abc123', () => {
-      const { flagged, stdout } = runSecretlint('2024-01-01 INFO: Authorization: Token abc123def');
-      expect(flagged).to.be.true;
-      expect(stdout).to.include('error');
-    });
-    it('flags Authorization: Bearer *abc (single star is not a mask)', () => {
-      const { flagged, stdout } = runSecretlint('2024-01-01 INFO: Authorization: Bearer *abc-real-token');
-      expect(flagged).to.be.true;
-      expect(stdout).to.include('error');
-    });
-    it('does not flag Authorization: Bearer *** (masked)', () => {
-      expect(runSecretlint('2024-01-01 INFO: Authorization: Bearer ***').flagged).to.be.false;
-    });
-    it('does not flag Authorization: Bearer **** (4-star mask)', () => {
-      expect(runSecretlint('2024-01-01 INFO: Authorization: Bearer ****').flagged).to.be.false;
-    });
+    check('flags Authorization: Basic token', '2024-01-01 INFO: Authorization: Basic dXNlcjpwYXNz', true);
+    check('flags Authorization: Token abc123', '2024-01-01 INFO: Authorization: Token abc123def', true);
+    check(
+      'flags Authorization: Bearer *abc (single star is not a mask)',
+      '2024-01-01 INFO: Authorization: Bearer *abc-real-token',
+      true
+    );
+    check('does not flag Authorization: Bearer *** (masked)', '2024-01-01 INFO: Authorization: Bearer ***', false);
+    check(
+      'does not flag Authorization: Bearer **** (4-star mask)',
+      '2024-01-01 INFO: Authorization: Bearer ****',
+      false
+    );
   });
 
   describe('CouchDB sequence strings', () => {
-    it('does not flag a CouchDB sequence string', () => {
-      const line = '2024-01-01 INFO: seq ' +
-        '1-g1AAAABXeJzLYWBgYMpgTmEQTM4vTc5ISXIwNDDUS8lP1kssS0zJzcxL1UvJzEvVT87P10_OyS9NsgCSDPXhKjIUyZEsAJIiD8s';
-      expect(runSecretlint(line).flagged).to.be.false;
-    });
+    const line = '2024-01-01 INFO: seq ' +
+      '1-g1AAAABXeJzLYWBgYMpgTmEQTM4vTc5ISXIwNDDUS8lP1kssS0zJzcxL1UvJzEvVT87P10_OyS9NsgCSDPXhKjIUyZEsAJIiD8s';
+    check('does not flag a CouchDB sequence string', line, false);
   });
 });
 

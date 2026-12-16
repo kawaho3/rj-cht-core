@@ -41,6 +41,23 @@ const waitFor = async (description, check) => {
   assert.fail('Timed out waiting for ' + description);
 };
 
+// Compose waits for the API container, but nginx can still be generating its certificate.
+// Probe the public route before issuing any writes. Never retry a checkout or settings update here.
+const ready = async () => {
+  try {
+    const response = await fetch(base + '/api/v2/monitoring', {
+      headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(2000), redirect: 'error',
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return false;
+    }
+    return (await response.json()).version?.couchdb;
+  } catch {
+    return false;
+  }
+};
+
 const ledger = endpoint => {
   const query = 'curl -sS -u "$COUCHDB_USER:$COUCHDB_PASSWORD" "http://127.0.0.1:5984/medic-sentinel/$1"';
   return JSON.parse(compose('exec', '-T', 'couchdb', 'sh', '-ec', query, 'sh', endpoint));
@@ -140,6 +157,7 @@ const test = async () => {
 const run = async () => {
   try {
     compose('up', '-d', values['no-build'] ? '--no-build' : '--build', '--wait', '--wait-timeout', '240');
+    await waitFor('CouchDB and API through nginx', ready);
     await test();
   } finally {
     compose('down', '--volumes', '--timeout', '5');

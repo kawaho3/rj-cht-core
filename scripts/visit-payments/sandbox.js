@@ -62,7 +62,7 @@ createServer(async (req, res) => {
       }
       const linkId = id('plink_');
       const link = {
-        id: linkId, reference_id, amount, currency, status: 'created',
+        id: linkId, reference_id, amount, currency, status: 'created', upi_link: true, accept_partial: false,
         short_url: 'http://127.0.0.1:9090/pay/' + linkId,
       };
       links.set(reference_id, link);

@@ -12,7 +12,7 @@ describe('Visit payment worker', () => {
   };
   const rule = { form: visit.form, from: 100, amount_paise: 2700 };
   const order = {
-    _id: 'visit-payment:abc', _rev: '1', status: 'queued', attempts: 0,
+    _id: 'visit-payment:abc', _rev: '1', status: 'queued', attempts: 0, account_id: 'acc_test', retry_at: 100,
     reference_id: 'abc', visit_id: visit._id, form: visit.form, amount: 2700, currency: 'INR', mode: 'test',
   };
   const link = {
@@ -53,7 +53,7 @@ describe('Visit payment worker', () => {
     expect(fetch).not.to.have.been.called;
   });
 
-  it('claims a bounded batch and sends only fixed-price UPI fields to the provider', async () => {
+  it('claims a bounded batch and requests a fixed-price Standard link with a test key', async () => {
     sinon.stub(Date, 'now').returns(12345);
     await worker.execute();
     expect(db.sentinel.query).to.have.been.calledOnceWithExactly('sentinel/queued_visit_payments', {
@@ -66,11 +66,67 @@ describe('Visit payment worker', () => {
     const authorization = 'Basic ' + Buffer.from('rzp_test_synthetic:fake').toString('base64');
     expect(options.headers.Authorization).to.equal(authorization);
     expect(JSON.parse(options.body)).to.deep.equal({
-      amount: 2700, currency: 'INR', reference_id: 'abc', description: 'Payment', upi_link: true,
+      amount: 2700, currency: 'INR', reference_id: 'abc', description: 'Payment', upi_link: false,
       accept_partial: false, notify: { email: false, sms: false }, reminder_enable: false,
     });
     expect(saved[1]).to.include({ status: 'pending', _rev: '2', short_url: link.short_url, link_id: link.id });
     expect(saved[1]).not.to.have.property('retry_at');
+  });
+
+  it('never uses the configured credentials for another account or mode', async () => {
+    queue({ ...order, account_id: 'acc_other' }, { ...order, mode: 'sandbox' }, { ...order, mode: 'live' });
+    await worker.execute();
+    expect(fetch).not.to.have.been.called;
+    expect(db.sentinel.put).not.to.have.been.called;
+  });
+
+  it('ignores a stale view row when the included document has already been claimed or settled', async () => {
+    sinon.stub(Date, 'now').returns(100);
+    queue({ ...order, attempts: 1, retry_at: 101 }, { ...order, status: 'paid' }, { ...order, retry_at: null });
+    await worker.execute();
+    expect(db.sentinel.put).not.to.have.been.called;
+    expect(fetch).not.to.have.been.called;
+
+    queue(order);
+    await worker.execute();
+    expect(fetch).to.have.been.calledOnce;
+    expect(saved.at(-1).status).to.equal('pending');
+  });
+
+  it('requests UPI in live mode and accepts string and boolean UPI flags on create and recovery', async () => {
+    process.env.VISIT_PAYMENT_MODE = 'live';
+    process.env.RAZORPAY_KEY_ID = 'rzp_live_synthetic';
+    const live = { ...order, mode: 'live' };
+    queue(live, { ...live, attempts: 1 });
+    fetch.onFirstCall().resolves(response({ ...link, upi_link: 'true' }));
+    fetch.onSecondCall().resolves(response({ count: 1, payment_links: [{ ...link, upi_link: true }] }));
+    await worker.execute();
+    expect(fetch.firstCall.args[0]).to.equal(url);
+    expect(JSON.parse(fetch.firstCall.args[1].body).upi_link).to.equal(true);
+    expect(fetch.secondCall.args[1].method).to.equal('GET');
+    expect(saved.filter(doc => doc.status === 'pending')).to.have.length(2);
+  });
+
+  it('rejects a Standard link in live mode and never falls back to Standard on retry', async () => {
+    process.env.VISIT_PAYMENT_MODE = 'live';
+    process.env.RAZORPAY_KEY_ID = 'rzp_live_synthetic';
+    const live = { ...order, mode: 'live' };
+    queue(live, { ...live, attempts: 1 });
+    fetch.onFirstCall().resolves(response({ ...link, upi_link: false }));
+    fetch.onSecondCall().resolves(response({ payment_links: [{ ...link, upi_link: 'false' }] }));
+    await worker.execute();
+    expect(fetch.getCalls().map(c => c.args[1].method)).to.deep.equal(['POST', 'GET']);
+    expect(saved.map(doc => doc.status)).to.deep.equal(['queued', 'queued']);
+  });
+
+  it('keeps incompatible test links queued instead of exposing a checkout URL', async () => {
+    for (const flags of [{ upi_link: true }, { upi_link: 'true' }, { upi_link: null }, { accept_partial: 'true' }]) {
+      queue(order);
+      fetch.resolves(response({ ...link, ...flags }));
+      await worker.execute();
+    }
+    expect(saved.map(doc => doc.status)).to.deep.equal(Array(4).fill('queued'));
+    expect(logger.warn.callCount).to.equal(4);
   });
 
   it('never sends after losing a claim, withdrawal, deletion or a configuration change', async () => {
@@ -89,8 +145,9 @@ describe('Visit payment worker', () => {
     db.sentinel.put.onSecondCall().rejects(new Error('database offline'));
     await worker.execute();
     expect(saved).to.have.length(1);
+    sinon.stub(Date, 'now').returns(saved[0].retry_at);
     queue({ ...saved[0], _rev: '2' });
-    fetch.resolves(response({ count: 1, payment_links: [link] }));
+    fetch.resolves(response({ count: 1, payment_links: [{ ...link, upi_link: false, accept_partial: false }] }));
     await worker.execute();
     expect(fetch.callCount).to.equal(2);
     expect(fetch.secondCall.args[0]).to.equal(url + '?reference_id=abc');
@@ -112,7 +169,7 @@ describe('Visit payment worker', () => {
     fetch.onFirstCall().resolves(response({ payment_links: [link] }));
     fetch.onSecondCall().resolves(response({ count: 1, payment_links: [] }));
     fetch.onThirdCall().resolves(response({ payment_links: [null] }));
-    fetch.onCall(3).resolves(response({ payment_links: [{ ...link, upi_link: false }] }));
+    fetch.onCall(3).resolves(response({ payment_links: [{ ...link, upi_link: true }] }));
     fetch.onCall(4).resolves(response({ payment_links: [{ ...link, accept_partial: true }] }));
     await worker.execute();
     expect(fetch.getCalls().map(c => c.args[1].method)).to.deep.equal(Array(5).fill('GET'));
@@ -149,9 +206,10 @@ describe('Visit payment worker', () => {
     process.env.VISIT_PAYMENT_MODE = 'sandbox';
     process.env.RAZORPAY_KEY_ID = 'rzp_sandbox_demo';
     queue({ ...order, mode: 'sandbox' });
-    fetch.resolves(response({ ...link, short_url: 'http://127.0.0.1:9090/pay/plink_1' }));
+    fetch.resolves(response({ ...link, upi_link: true, short_url: 'http://127.0.0.1:9090/pay/plink_1' }));
     await worker.execute();
     expect(fetch.firstCall.args[0]).to.equal('http://payment-sandbox:9090/v1/payment_links');
+    expect(JSON.parse(fetch.firstCall.args[1].body).upi_link).to.equal(true);
     expect(saved[1].link_id).to.equal(link.id);
   });
 });

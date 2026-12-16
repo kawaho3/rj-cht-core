@@ -53,7 +53,7 @@ describe('Visit payment API', () => {
       ...process.env, VISIT_PAYMENT_MODE: 'test', VISIT_PAYMENT_ACCOUNT_ID: account, RAZORPAY_WEBHOOK_SECRET: secret,
     });
     const ref = reference(merchant(), visit._id);
-    link = { id: 'plink_1', reference_id: ref, amount: 3500, amount_paid: 3500, currency: 'INR' };
+    link = { id: 'plink_1', reference_id: ref, amount: 3500, amount_paid: 3500, currency: 'INR', upi_link: false };
     payment = { id: 'pay_one', amount: 3500, currency: 'INR', status: 'captured', captured: true };
     order = {
       _id: `visit-payment:${ref}`, _rev: '1', type: 'visit_payment', mode: 'test', account_id: account,
@@ -132,11 +132,26 @@ describe('Visit payment API', () => {
       {}, { ...event(), account_id: 'other' }, { ...event(), event: 'payment.captured' },
       event('created'), event('paid', { reference_id: 'bad' }), event('paid', { amount_paid: 3200 }),
       event('paid', {}, { status: 'authorized' }), event('paid', {}, { captured: false }),
+      event('paid', {}, { captured: 'false' }), event('paid', {}, { captured: undefined }),
+      event('paid', { upi_link: true }), event('expired', { upi_link: 'true' }),
+      event('paid', { accept_partial: true }),
       event('paid', {}, { amount: 3590 }), event('paid', {}, { currency: 'USD' }), event('paid', {}, { id: 'oops' }),
     ]) {
       expect((await submit(input)).status).to.equal(400);
     }
     expect(db.sentinel.get).not.to.have.been.called;
+  });
+
+  it('settles a signed live UPI payment only for the matching mode and link type', async () => {
+    process.env.VISIT_PAYMENT_MODE = 'live';
+    const ref = reference(merchant(), visit._id);
+    order = { ...order, mode: 'live', _id: 'visit-payment:' + ref, reference_id: ref };
+    link.reference_id = ref;
+    expect((await submit(event())).status).to.equal(400);
+    expect(db.sentinel.put).not.to.have.been.called;
+    expect((await submit(event('paid', { upi_link: true }))).data.applied).to.equal(true);
+    expect((await submit(event('paid', { upi_link: 'true' }))).data.applied).to.equal(false);
+    expect(db.sentinel.put).to.have.been.calledOnce;
   });
 
   it('checks the saved account, mode, link, amount and currency before applying payment', async () => {
@@ -172,6 +187,19 @@ describe('Visit payment API', () => {
     expect((await submit(event('expired'))).data.applied).to.equal(false);
     expect((await submit(event())).data.applied).to.equal(true);
     expect(order.status).to.equal('paid');
+  });
+
+  it('acknowledges a retry after a committed write lost its response without posting twice', async () => {
+    db.sentinel.put.onFirstCall().callsFake(doc => {
+      order = { ...doc, _rev: '2' };
+      return Promise.reject(new Error('connection lost after commit'));
+    });
+    expect((await submit(event())).status).to.equal(503);
+    const paid = structuredClone(order);
+    expect(paid).to.include({ status: 'paid', payment_id: 'pay_one' });
+    expect(await submit(event())).to.deep.equal({ status: 200, data: { applied: false } });
+    expect(order).to.deep.equal(paid);
+    expect(db.sentinel.put).to.have.been.calledOnce;
   });
 
   it('does not acknowledge a payment that arrives before link persistence or while storage is down', async () => {

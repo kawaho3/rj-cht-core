@@ -42,13 +42,19 @@ const execute = async () => {
     return;
   }
   const prefix = [merchant.mode, merchant.account];
+  const now = Date.now();
   const { rows } = await db.sentinel.query('sentinel/queued_visit_payments', {
     startkey: prefix,
-    endkey: [...prefix, Date.now()],
+    endkey: [...prefix, now],
     include_docs: true,
     limit: BATCH_SIZE,
   });
   for (const { doc } of rows) {
+    // include_docs can return a newer revision than the indexed row, including another worker's claim.
+    if (doc?.mode !== merchant.mode || doc.account_id !== merchant.account || doc.status !== 'queued' ||
+        !Number.isSafeInteger(doc.retry_at) || doc.retry_at > now) {
+      continue;
+    }
     try {
       await processOrder(doc, authorization);
     } catch (err) {

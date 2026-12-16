@@ -49,6 +49,7 @@ const ledger = endpoint => {
 const deliverLateExpiry = async order => {
   const entity = {
     id: order.link_id, amount: order.amount, currency: 'INR', reference_id: order.reference_id, status: 'expired',
+    upi_link: true, accept_partial: false,
   };
   const body = JSON.stringify({
     account_id: env.VISIT_PAYMENT_ACCOUNT_ID, event: 'payment_link.expired', payload: { payment_link: { entity } },

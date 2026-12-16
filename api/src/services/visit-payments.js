@@ -26,7 +26,7 @@ const verify = (body, signature, merchant) => {
   }
   const link = event?.payload?.payment_link?.entity;
   const payment = event?.payload?.payment?.entity;
-  if (event?.account_id !== merchant.account || !link ||
+  if (event?.account_id !== merchant.account || !link || !payments.matchesLinkOptions(merchant.mode, link) ||
       typeof link.reference_id !== 'string' || !/^[a-f0-9]{40}$/.test(link.reference_id) ||
       !['paid', 'expired', 'cancelled'].includes(link.status) || event.event !== `payment_link.${link.status}`) {
     throw new BadRequestError('Invalid payment event');
@@ -34,7 +34,7 @@ const verify = (body, signature, merchant) => {
   if (link.status === 'paid' && (
     link.amount_paid !== link.amount || payment?.status !== 'captured' ||
     typeof payment.id !== 'string' || !/^pay_[A-Za-z0-9]+$/.test(payment.id) ||
-    payment.amount !== link.amount || payment.currency !== link.currency || payment.captured === false
+    payment.amount !== link.amount || payment.currency !== link.currency || payment.captured !== true
   )) {
     throw new BadRequestError('Missing or mismatched capture');
   }

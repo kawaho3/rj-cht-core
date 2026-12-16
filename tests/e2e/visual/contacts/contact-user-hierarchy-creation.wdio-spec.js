@@ -48,7 +48,6 @@ describe('Creating and editing contacts and users', () => {
     await commonPage.clickFastActionFAB({ actionId: 'health_center'  });
     await commonEnketoPage.selectRadioButton('Set the Primary Contact', 'Create a new person');
     await commonEnketoPage.setInputValue('Full Name', 'Jane Doe');
-    await commonEnketoPage.selectRadioButton('Set the Primary Contact', 'Create a new person');
     await generateScreenshot('new-chw-area', 'create-new-person');
     await commonEnketoPage.setDateValue('Age', '1990-01-21');
     await commonEnketoPage.selectRadioButton('Sex', 'Male');
@@ -64,6 +63,8 @@ describe('Creating and editing contacts and users', () => {
     await genericForm.submitForm({ waitForPageLoaded: false });
     await contactPage.waitForContactLoaded();
     await commonPage.hideSnackbar();
+    const area = await utils.getDoc(await contactPage.getCurrentContactId());
+    expect(area.name).to.equal(`Jane Doe's Area`);
     await generateScreenshot('new-chw-area', 'created-chw-area');
 
     //create chw supervisor
@@ -106,7 +107,7 @@ describe('Creating and editing contacts and users', () => {
       username: 'Janet',
       fullname: '',
       role: 'chw',
-      places: `Jane Doe's Area`,
+      places: area.name,
       contact: 'John Doe',
       password: 'Secret_1'
     });

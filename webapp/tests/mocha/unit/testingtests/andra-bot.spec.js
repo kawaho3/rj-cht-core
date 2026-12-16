@@ -201,6 +201,16 @@ describe('AndraBot', () => {
       expect(commentBody).to.contain(templateMismatchMessage());
     });
 
+    it('does not count the regression checklist as a description when GitHub links the issue', async () => {
+      setLinkedIssues([linkedIssue(1234, ['external-dev'])]);
+      await run(getPr({ body: TEMPLATE }));
+
+      expect(core.setFailed.calledOnce).to.be.true;
+      const comment = github.rest.issues.createComment.args[0][0].body;
+      expect(comment).to.contain(templateMismatchMessage());
+      expect(comment).not.to.contain(getMessage('missing-linked-issue'));
+    });
+
     it('should fail for an empty body', async () => {
       await run(getPr({ body: null }));
 

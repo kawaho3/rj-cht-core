@@ -35,18 +35,27 @@ const submit = (options, manifest) => new Promise((resolve, reject) => {
         err.status = response.statusCode;
         return reject(err);
       }
+      let receipt;
       try {
-        resolve(JSON.parse(text));
+        receipt = JSON.parse(text);
       } catch {
-        reject(new Error('Invalid control response'));
+        return reject(new Error('Invalid control response'));
       }
+      const committed = response.statusCode === 200;
+      if (receipt?.version !== 1 || receipt.event !== EVENT || !digest(receipt.id) ||
+          !digest(receipt.audit_checksum) || receipt.sha256 !== manifest.payload.sha256 ||
+          receipt.status !== (committed ? 'committed' : 'accepted') ||
+          receipt.received !== (committed ? manifest.payload.bytes : 0)) {
+        return reject(new Error('Invalid receipt'));
+      }
+      resolve(receipt);
     });
   });
   request.on('error', reject);
   request.end(JSON.stringify(manifest.payload));
 });
 
-const transfer = async (options, receipt, filename, progress) => {
+const transfer = async (options, receipt, filename, progress, expectedBytes) => {
   const credentials = grpc.credentials.createSsl(options.ca, options.key, options.cert);
   // Use the private endpoint directly. Never look up gRPC service config via DNS TXT.
   const client = new DedicatedZone(options.address, credentials, {
@@ -65,13 +74,17 @@ const transfer = async (options, receipt, filename, progress) => {
         value.sha256 !== receipt.sha256 || !digest(value.audit_checksum)) {
       throw new Error('Unexpected transfer acknowledgement');
     }
-    progress(value);
     return value;
   };
   try {
     call.write({ open_id: receipt.id });
     let result = await next();
+    let total = expectedBytes ?? receipt.received;
     if (result.status === 'accepted') {
+      if (receipt.status !== 'accepted' || result.received !== 0 || result.audit_checksum !== receipt.audit_checksum) {
+        throw new Error('Unexpected transfer acknowledgement');
+      }
+      progress(result);
       let offset = 0;
       for await (const block of fs.createReadStream(filename, { highWaterMark: BLOCK })) {
         call.write({ block });
@@ -80,15 +93,22 @@ const transfer = async (options, receipt, filename, progress) => {
         if (ack.status !== 'receiving' || ack.received !== offset) {
           throw new Error('Invalid transfer offset');
         }
+        progress(ack);
       }
+      total = expectedBytes ?? offset;
       call.end({ finish_sha256: receipt.sha256 });
       result = await next();
     } else {
       call.end();
     }
-    if (result.status !== 'committed' || !(await replies.next()).done) {
+    // A concurrent writer may have finished after the reservation. A previously committed
+    // receipt, however, must be identical on replay. Never announce success before stream end.
+    if (result.status !== 'committed' || result.received !== total ||
+        (receipt.status === 'committed' && result.audit_checksum !== receipt.audit_checksum) ||
+        !(await replies.next()).done) {
       throw new Error('Unconfirmed transfer');
     }
+    progress(result);
     return result;
   } finally {
     call.cancel();
@@ -100,10 +120,7 @@ const upload = async (options, manifest, filename, progress = () => {}) => {
   for (let attempt = 0; ; attempt++) {
     try {
       const receipt = await submit(options, manifest);
-      if (!digest(receipt.id) || receipt.sha256 !== manifest.payload.sha256) {
-        throw new Error('Invalid receipt');
-      }
-      return await transfer(options, receipt, filename, progress);
+      return await transfer(options, receipt, filename, progress, manifest.payload.bytes);
     } catch (err) {
       const transient = err.status === 429 || err.status >= 500 ||
         [grpc.status.RESOURCE_EXHAUSTED, grpc.status.UNAVAILABLE].includes(err.code);

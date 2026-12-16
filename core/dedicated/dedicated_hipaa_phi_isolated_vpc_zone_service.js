@@ -1,7 +1,7 @@
 const { createHash } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const schema = require('./dedicated_hipaa_phi_isolated_vpc_zone_schema');
-const { deadline, unavailable } = require('./dedicated_hipaa_phi_isolated_vpc_zone_adapter');
+const { deadline, watchArchive, unavailable } = require('./dedicated_hipaa_phi_isolated_vpc_zone_adapter');
 
 const { fail, sign, TYPE, EVENT, BLOCK } = schema;
 
@@ -134,18 +134,22 @@ const createService = (config, storage, vault) => {
   // Per-process admission control. Halve the window under pressure and recover one slot at a time.
   let active = 0;
   let window = 8;
-  const transfer = async (authorize, frames, send, cancelled) => {
+  const run = async (authorize, frames, send, cancelled, rejectCaller) => {
     if (active >= window) {
       throw unavailable();
     }
     active++;
     let failed = false;
     const start = performance.now();
-    const next = () => {
+    const remainingTime = () => {
       const remaining = 30000 - (performance.now() - start);
       if (remaining <= 0 || cancelled()) {
         throw unavailable();
       }
+      return remaining;
+    };
+    const next = () => {
+      const remaining = remainingTime();
       return deadline(frames.next(), Math.min(remaining, 5000));
     };
     try {
@@ -156,21 +160,26 @@ const createService = (config, storage, vault) => {
       }
       const job = await deadline(get(actor, first.open_id));
       if (job.status === 'committed') {
-        await vault.verify(job);
+        await watchArchive(() => vault.verify(job), rejectCaller);
+        remainingTime();
         return await send(snapshot(job));
       }
       await send(snapshot(job));
-      await vault.stage(job, async write => {
-        await receive(job, next, send, write);
+      const beforePublish = async () => {
+        remainingTime();
         const current = await deadline(authorize());
         if (current.owner !== actor.owner) {
           fail(403, 'ACCESS_CHANGED');
         }
         await deadline(storage.checkForm(job.payload_json));
-        if (cancelled() || performance.now() - start > 30000) {
-          throw unavailable();
-        }
-      });
+        remainingTime();
+      };
+      await watchArchive(pause => vault.stage(
+        job,
+        write => receive(job, () => pause(next), event => pause(() => send(event)), write),
+        () => pause(beforePublish)
+      ), rejectCaller);
+      remainingTime();
       const result = await deadline(save(actor, transition(job, 'committed')));
       await send(snapshot(result));
     } catch (err) {
@@ -188,6 +197,12 @@ const createService = (config, storage, vault) => {
         window = Math.min(32, window + 1);
       }
     }
+  };
+
+  const transfer = (authorize, frames, send, cancelled) => {
+    const timeout = Promise.withResolvers();
+    const work = run(authorize, frames, send, cancelled, timeout.reject);
+    return Promise.race([work, timeout.promise]);
   };
 
   return { submit, get, transfer };

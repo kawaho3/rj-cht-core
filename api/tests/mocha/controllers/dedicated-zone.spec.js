@@ -1,6 +1,7 @@
 const { expect } = require('chai');
 const sinon = require('sinon');
 const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
 const { promisify } = require('node:util');
 const { execFileSync, execFile } = require('node:child_process');
 const crypto = require('node:crypto');
@@ -16,25 +17,15 @@ const auth = require('../../../src/auth');
 const db = require('../../../src/db');
 const controller = require('../../../src/controllers/dedicated-zone');
 const client = require('../../../../scripts/phi/transfer');
+const fixture = require('../../../../scripts/phi/test-fixture');
 const schema = require('../../../../core/dedicated/dedicated_hipaa_phi_isolated_vpc_zone_schema');
 const { createAdapter } = require('../../../../core/dedicated/dedicated_hipaa_phi_isolated_vpc_zone_adapter');
+const { createService } = require('../../../../core/dedicated/dedicated_hipaa_phi_isolated_vpc_zone_service');
 
 const endpoint = '/api/v2/rj_cht_core/dedicated-hipaa-phi-isolated-vpc-zone';
 const revision = '1-' + 'a'.repeat(32);
 const providerError = status => Object.assign(new Error('private detail'), { status, reason: 'private detail' });
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-
-// Synthetic outer framing only. No patient data, credentials or MLS decryption material.
-const fixture = () => {
-  const bytes = crypto.randomBytes(schema.BLOCK + 9000);
-  bytes.writeUInt32BE(0x00010002);
-  bytes[4] = 4;
-  bytes[17] = 1;
-  bytes[18] = 0;
-  bytes[19] = 28;
-  bytes.writeUInt32BE(0x80000000 + bytes.length - 52, 48);
-  return bytes;
-};
 
 const frames = (...parts) => parts.values();
 
@@ -189,6 +180,34 @@ describe('R39-F02 dedicated zone', () => {
     const sendStatus = sinon.spy();
     controller.route({}, { sendStatus });
     expect(sendStatus.calledOnceWithExactly(404)).to.equal(true);
+  });
+
+  it('rejects malformed control receipts before sending a file', async () => {
+    const job = await submit();
+    const control = sinon.stub(zone.service, 'submit');
+    const stream = sinon.spy(zone.service, 'transfer');
+    for (const edit of [
+      { version: 2 }, { event: 'other' }, { audit_checksum: 'invalid' }, { status: 'receiving' },
+      { received: 1 }, { status: 'committed', received: bytes.length - 1 },
+    ]) {
+      control.resolves({ ...job, ...edit });
+      await expect(upload()).to.be.rejectedWith('Invalid receipt');
+    }
+    expect(stream.called).to.equal(false);
+  });
+
+  it('does not report a short or inconsistent committed replay as successful', async () => {
+    const committed = await upload();
+    const transfer = sinon.stub(zone.service, 'transfer');
+    for (const edit of [{ received: bytes.length - 1 }, { audit_checksum: 'd'.repeat(64) }]) {
+      transfer.callsFake(async (authorize, input, send) => {
+        await input.next();
+        await send({ ...committed, ...edit });
+      });
+      const progress = sinon.spy();
+      await expect(client.upload(options, manifest, file, progress)).to.be.rejectedWith('Unconfirmed transfer');
+      expect(progress.called).to.equal(false);
+    }
   });
 
   it('denies unencrypted control traffic before consulting the session', async () => {
@@ -410,6 +429,135 @@ describe('R39-F02 dedicated zone', () => {
     expect(performance.now() - start).to.be.below(500);
     expect(result.status).to.equal(503);
     expect(result.body.retryable).to.equal(true);
+  });
+
+  it('returns a retryable gRPC error within 500 ms of a stalled archive write and cleans up late I/O', async () => {
+    const job = await submit();
+    const open = fs.open;
+    const blocked = Promise.withResolvers();
+    const cleaned = Promise.withResolvers();
+    const unlink = fs.unlink;
+    sinon.stub(fs, 'unlink').callsFake(async name => {
+      await unlink(name);
+      if (name.endsWith('.part')) {
+        cleaned.resolve();
+      }
+    });
+    sinon.stub(fs, 'open').callsFake(async (...args) => {
+      const handle = await open(...args);
+      if (args[0].endsWith('.part')) {
+        const write = handle.writeFile.bind(handle);
+        sinon.stub(handle, 'writeFile').callsFake(async block => {
+          await blocked.promise;
+          return write(block);
+        });
+      }
+      return handle;
+    });
+    const progress = [];
+    const timer = setTimeout(blocked.resolve, 800);
+    const start = performance.now();
+    try {
+      const error = await client.transfer(options, job, file, event => progress.push(event.status)).catch(err => err);
+      expect(performance.now() - start).to.be.below(500);
+      expect(JSON.parse(error.details)).to.include({
+        code: 'OWN39_PROVIDER_UNAVAILABLE', retryable: true, degraded_fallback_used: true,
+      });
+    } finally {
+      clearTimeout(timer);
+      blocked.resolve();
+      await cleaned.promise;
+    }
+    expect(progress).to.deep.equal(['accepted']);
+    expect((await request(job.id)).body.status).to.equal('accepted');
+    expect(await fs.readdir(config.vault)).not.to.include(job.id + '.mls');
+    expect((await upload()).status).to.equal('committed');
+  });
+
+  it('keeps timed-out archive replays in the admission limit until the underlying reads settle', async () => {
+    const job = await upload();
+    const blocked = Promise.withResolvers();
+    const verify = sinon.stub().returns(blocked.promise);
+    const service = createService(config, { read: db.sentinel.get }, { verify });
+    const send = sinon.stub().resolves();
+    const replay = () => service.transfer(actor, frames({ part: 'open_id', open_id: job.id }), send, () => false);
+    const timer = setTimeout(blocked.resolve, 800);
+    const start = performance.now();
+    try {
+      const results = await Promise.allSettled(Array.from({ length: 8 }, replay));
+      expect(performance.now() - start).to.be.below(500);
+      expect(results.every(r => r.status === 'rejected' && r.reason.status === 503)).to.equal(true);
+      await expect(replay()).to.be.rejectedWith('Zone provider unavailable');
+      expect(verify.callCount).to.equal(8);
+    } finally {
+      clearTimeout(timer);
+      blocked.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(send.called).to.equal(false);
+    await replay();
+    expect(send.calledOnce).to.equal(true);
+  });
+
+  it('recovers an uncertain publication without replacing the archive or committing after timeout', async () => {
+    const job = await submit();
+    const link = fs.link;
+    const blocked = Promise.withResolvers();
+    const linked = Promise.withResolvers();
+    const pending = sinon.stub(fs, 'link').callsFake(async (...args) => {
+      await link(...args);
+      linked.resolve();
+      await blocked.promise;
+    });
+    const attempt = receive(job.id, parts());
+    const timer = setTimeout(blocked.resolve, 800);
+    try {
+      await linked.promise;
+      await expect(attempt).to.be.rejectedWith('Zone provider unavailable');
+    } finally {
+      clearTimeout(timer);
+      blocked.resolve();
+      pending.restore();
+    }
+    const archived = path.join(config.vault, job.id + '.mls');
+    const original = await fs.stat(archived);
+    expect((await request(job.id)).body.status).to.equal('accepted');
+    expect((await upload()).status).to.equal('committed');
+    expect((await fs.stat(archived)).ino).to.equal(original.ino);
+    expect(await fs.readFile(archived)).to.deep.equal(bytes);
+    expect(db.sentinel.put.callCount).to.equal(2);
+    expect((await fs.readdir(config.vault)).some(name => name.endsWith('.part'))).to.equal(false);
+  });
+
+  it('checks current permission after syncing the temporary file and before publication', async () => {
+    const job = await submit();
+    const open = fs.open;
+    sinon.stub(fs, 'open').callsFake(async (...args) => {
+      const handle = await open(...args);
+      if (args[0].endsWith('.part')) {
+        const sync = handle.sync.bind(handle);
+        sinon.stub(handle, 'sync').callsFake(async () => {
+          await sync();
+          auth.hasAllPermissions.returns(false);
+        });
+      }
+      return handle;
+    });
+    await expect(receive(job.id, parts())).to.be.rejectedWith('FORBIDDEN');
+    expect(await fs.readdir(config.vault)).not.to.include(job.id + '.mls');
+    expect(db.sentinel.put.callCount).to.equal(1);
+  });
+
+  it('preserves the separate frame idle budget while a healthy transfer waits for the client', async () => {
+    const job = await submit();
+    const stream = async function*() {
+      yield { part: 'open_id', open_id: job.id };
+      await delay(410);
+      yield* parts();
+    };
+    const send = sinon.stub().resolves();
+    await zone.service.transfer(actor, stream(), send, () => false);
+    expect(send.lastCall.args[0].status).to.equal('committed');
   });
 
   it('retries temporary failures three times then opens the circuit on the fifth failure', async () => {

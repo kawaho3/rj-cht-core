@@ -7,12 +7,48 @@ const { BLOCK, fail } = require('./dedicated_hipaa_phi_isolated_vpc_zone_schema'
 
 const unavailable = () => Object.assign(new Error('Zone provider unavailable'), { status: 503 });
 
-const deadline = async (promise, ms = 350) => {
+const PROVIDER_TIMEOUT = 350;
+const deadline = async (promise, ms = PROVIDER_TIMEOUT) => {
   let timer;
   try {
     return await Promise.race([promise, new Promise((resolve, reject) => {
       timer = setTimeout(() => reject(unavailable()), ms);
     })]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+// Filesystem work may outlive the RPC. Notify the caller promptly, but keep ownership of the
+// handle and the transfer slot until the operation settles and the vault's finally blocks run.
+const watchArchive = async (operation, rejectCaller) => {
+  let expired = false;
+  let timer;
+  const arm = () => {
+    timer = setTimeout(() => {
+      expired = true;
+      rejectCaller(unavailable());
+    }, PROVIDER_TIMEOUT);
+  };
+  const check = () => {
+    if (expired) {
+      throw unavailable();
+    }
+  };
+  // Frame reads, acknowledgements and authorization have their own deadlines.
+  const pause = async action => {
+    clearTimeout(timer);
+    check();
+    try {
+      return await action();
+    } finally {
+      arm();
+    }
+  };
+  arm();
+  try {
+    await operation(pause);
+    check();
   } finally {
     clearTimeout(timer);
   }
@@ -104,7 +140,7 @@ const createVault = root => {
     }
   };
 
-  const stage = async (job, transfer) => {
+  const stage = async (job, transfer, beforePublish) => {
     const temporary = path.join(root, randomUUID() + '.part');
     const file = await fs.open(temporary, 'wx', 0o600);
     try {
@@ -114,6 +150,8 @@ const createVault = root => {
       } finally {
         await file.close();
       }
+      // Recheck access after potentially slow disk I/O, immediately before publishing.
+      await beforePublish();
       try {
         await fs.link(temporary, target(job.id));
       } catch (err) {
@@ -137,4 +175,4 @@ const createVault = root => {
   return { stage, verify };
 };
 
-module.exports = { createAdapter, createVault, deadline, unavailable };
+module.exports = { createAdapter, createVault, deadline, watchArchive, unavailable };

@@ -61,17 +61,29 @@ JSON.stringify([
 
 1. POST the payload with the key in `Idempotency-Key`. A 202 response reserves a job. A 200 replay returns the existing committed receipt. Reusing the same key with different signed parameters returns 409.
 2. Open `internal.core.v1.DedicatedZone.Transfer` with exactly one CHT credential in metadata, either `cookie` or `authorization`. Send the receipt's `id` as `open_id`. On `accepted`, send ordered 65,536-byte blocks, with the exact remaining bytes in the last block. Wait for each `receiving` acknowledgement. Send `finish_sha256`, then half-close. A committed replay checks the stored bytes and replies without a second upload.
-3. Confirm `committed` and a clean end of stream. GET the receipt at the returned `Location` to check signed state. Only the original CHT name and role set within that tenant can look it up. The REST status read verifies history without reading the file.
+3. Confirm `committed` and a clean end of stream. The CLI checks the receipt version, event, digest, status and byte count. A committed replay must match the control receipt's audit checksum. GET the receipt at the returned `Location` to check signed state. Only the original CHT name and role set within that tenant can look it up. The REST status read verifies history without reading the file.
 
 ## Failure handling and operations
 
 The restricted Sentinel database holds `rj_cht_core_core_f02_state_f02` documents. Compare-and-swap writes protect the HMAC-SHA256 chain from `accepted` to `committed`. Intermediate offsets are transient. The API hashes and writes the same block buffer without assembling the batch in memory. It syncs a private temporary file before linking it at the final name without replacement. A retry can reconcile publication followed by a failed database write. Quiesce all writers before cleaning orphaned `.part` files after an abrupt stop.
 
-The per-process transfer limit starts at eight, drops under pressure and recovers up to 32. The control deadline is 350 ms. A stream allows five seconds idle between frames and a 30-second transfer budget. Database calls retry 429 and 5xx responses up to three times with jitter. Five failures in 30 seconds open a breaker. After 15 seconds a request probes Sentinel before normal traffic resumes.
+The per-process transfer limit starts at eight, drops under pressure and recovers up to 32. Control requests and archive storage phases each have a 350 ms deadline. The archive timer pauses while waiting for a client frame, sending a progress update or checking authorization and the XForm revision. A stream allows five seconds idle between frames and a 30-second transfer budget. Database calls retry 429 and 5xx responses up to three times with jitter. Five failures in 30 seconds open a breaker. After 15 seconds a request probes Sentinel before normal traffic resumes.
+
+If storage stalls, the caller receives a retryable error. The service counts the operation against the transfer limit until the outstanding I/O and cleanup finish. It rechecks permission and the XForm revision after syncing and closing the temporary file, before linking it. A link already in progress at timeout may still succeed. That attempt cannot confirm the receipt. Retry with the same key and original bytes so the service can verify the existing file and reconcile it without overwriting it.
 
 On overload or unconfirmed delivery, keep both local files. The CLI makes up to three jittered retries for temporary responses. After exhaustion, wait for recovery and rerun with the same key and sealed bytes. Never resend plaintext or infer success from partial progress. Investigate integrity failures before retrying. Back up the database, encrypted files and audit key together. Changing the audit key invalidates existing lookups and signatures. Plan a migration before rotation.
 
 The OpenTelemetry API emits operation names, timing and success or failure only. Pending span work is capped at 1,000 events. No exporter is installed here. Register an approved private SDK if required. The SDK must keep automatic request and credential capture disabled.
+
+## Synthetic regression checks
+
+Run the focused suite from the repository root with the locked dependencies installed and the standard test fixtures prepared.
+
+```sh
+UNIT_TEST_ENV=1 ./node_modules/.bin/mocha --fail-zero --forbid-only --forbid-pending api/tests/mocha/controllers/dedicated-zone.spec.js
+```
+
+The [Dedicated archive workflow](../../.github/workflows/dedicated-zone.yml) creates a disposable stack, independent TLS identities, an ephemeral signing key and a fresh test session. It rejects a one-byte change and checks 100 uploads and their replays against the REST receipts and stored files. It measures fresh upload turnaround for a 74,536-byte fixture. The fixture uses random bytes in an MLS-shaped envelope. These checks cover transport, storage, replay and receipt validation. The deployment owner must separately verify R08 encryption, private infrastructure, retention and recovery.
 
 ## Private infrastructure
 

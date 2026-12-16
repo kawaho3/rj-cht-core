@@ -116,18 +116,17 @@ router.get('/:id/events', async (req, res) => {
     schema.fail(400);
   }
   let seen = Number(cursor);
-  const { actor, first } = await control(req, async actor => ({
-    actor, first: await service.get(actor, req.params.id),
-  }));
-  if (seen > first.events.length) {
+  // The session or facility assignment can change while the stream is open.
+  const read = () => control(req, actor => service.get(actor, req.params.id));
+  let job = await read();
+  if (seen > job.events.length) {
     schema.fail(400);
   }
-  if (terminal(first.status) && seen === first.events.length) {
+  if (terminal(job.status) && seen === job.events.length) {
     return res.status(204).end();
   }
   res.set({ 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
   res.flushHeaders();
-  let job = first;
   // Bounded streams replay durable events even if the worker is on a different API replica.
   for (let poll = 0; !res.destroyed; poll++) {
     for (const event of job.events.slice(seen)) {
@@ -141,7 +140,7 @@ router.get('/:id/events', async (req, res) => {
     }
     await delay(150);
     if (!res.destroyed) {
-      job = await withDeadline(service.get(actor, job.id));
+      job = await read();
     }
   }
 });

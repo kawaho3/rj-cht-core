@@ -1,8 +1,9 @@
 const { expect } = require('chai');
 const sinon = require('sinon');
+const rewire = require('rewire');
+const PouchDB = require('pouchdb-core').plugin(require('pouchdb-adapter-memory'));
 const { createHash } = require('node:crypto');
 const sync = require('../../../src/js/bootstrapper/field-sync');
-const replication = require('../../../src/js/bootstrapper/initial-replication');
 const utils = require('../../../src/js/bootstrapper/utils');
 const formMedia = require('../../../src/js/bootstrapper/form-media');
 
@@ -18,8 +19,21 @@ const offer = {
   },
   doc_ids_revs: ids, last_seq: 12,
 };
-const receipt = { version: 1, status: 'completed', id: 'b'.repeat(64), audit_checksum: 'c'.repeat(64) };
+const receipt = {
+  version: 1, status: 'completed', id: 'b'.repeat(64), audit_checksum: 'c'.repeat(64),
+  total_steps: 3, completed_steps: 3,
+};
+const queued = { ...receipt, status: 'queued', completed_steps: 0 };
 const reply = (status, data) => ({ ok: status < 300, status, json: () => Promise.resolve(data) });
+
+const firstBoot = () => {
+  // Isolate the browser-only UI and Android counters without changing globals for other suites.
+  const replication = rewire('../../../src/js/bootstrapper/initial-replication');
+  replication.__set__({ setUiStatus: sinon.stub(), getDataUsage: sinon.stub() });
+  sinon.stub(formMedia, 'syncMedia').resolves();
+  sinon.stub(console, 'warn');
+  return replication;
+};
 
 describe('Field sync on the device', () => {
   let db;
@@ -64,7 +78,7 @@ describe('Field sync on the device', () => {
 
   it('keeps the local receipt pending on an outage, retries the same key and caches the signed result', async () => {
     request.onFirstCall().resolves(reply(503));
-    request.onSecondCall().resolves(reply(202, { id: receipt.id }));
+    request.onSecondCall().resolves(reply(202, queued));
     request.onThirdCall().resolves(reply(200, receipt));
     await pull();
     expect(saved[localId].status).to.equal('pending');
@@ -81,6 +95,34 @@ describe('Field sync on the device', () => {
     expect(JSON.stringify(saved)).not.to.include('private-record');
   });
 
+  it('refuses missing or ambiguous revision pairs even if their digests match', async () => {
+    for (const revisions of [[ids[0], ids[0]], [{ id: 'one' }], [{ id: '', rev: '1-a' }]]) {
+      const manifest = hash(revisions.map(({ id, rev }) => [id, rev]));
+      const payload = { ...offer.field_sync.payload, documents: revisions.length, manifest };
+      const invalid = { ...offer, doc_ids_revs: revisions, field_sync: { key, payload } };
+      await expect(sync.verifyManifest(invalid)).to.be.rejectedWith('Invalid field sync manifest');
+    }
+  });
+
+  it('waits through in-progress responses without resubmitting a verified pull', async () => {
+    request.onFirstCall().resolves(reply(202, queued));
+    request.onSecondCall().resolves(reply(200, { ...queued, status: 'counts_match', completed_steps: 1 }));
+    request.onThirdCall().resolves(reply(200, receipt));
+    await pull();
+    expect(saved[localId]).to.include({ status: 'completed', audit_checksum: receipt.audit_checksum });
+    expect(request.getCalls().map(call => call.args[1].method || 'GET')).to.deep.equal(['POST', 'GET', 'GET']);
+  });
+
+  it('keeps the checkpoint pending when the server has not finished within the polling budget', async () => {
+    request.onFirstCall().resolves(reply(202, queued));
+    request.resolves(reply(200, queued));
+    const start = performance.now();
+    await pull();
+    expect(performance.now() - start).to.be.lessThan(500);
+    expect(saved[localId].status).to.equal('pending');
+    expect(request.callCount).to.equal(4);
+  });
+
   it('aborts a stalled confirmation within 500 ms and preserves verified work', async () => {
     sinon.stub(console, 'warn');
     request.callsFake((url, { signal }) => new Promise((resolve, reject) => {
@@ -95,7 +137,7 @@ describe('Field sync on the device', () => {
 
   it('does not accept partial, malformed or mismatched status replies', async () => {
     for (const response of [reply(503), reply(200, { ...receipt, id: 'd'.repeat(64) }), reply(200, {})]) {
-      request.onCall(request.callCount).resolves(reply(202, receipt));
+      request.onCall(request.callCount).resolves(reply(202, queued));
       request.onCall(request.callCount + 1).resolves(response);
       await pull();
       expect(saved[localId].status).to.equal('pending');
@@ -105,6 +147,28 @@ describe('Field sync on the device', () => {
     expect(saved[localId].status).to.equal('refresh_required');
   });
 
+  it('rejects premature completion and malformed acknowledgements without caching them', async () => {
+    for (const change of [{ completed_steps: 2 }, { total_steps: 2 }, { completed_steps: undefined }]) {
+      request.resolves(reply(200, { ...receipt, ...change }));
+      await pull();
+      expect(saved[localId].status).to.equal('pending');
+    }
+    request.onCall(request.callCount).resolves(reply(202, { ...queued, version: 2 }));
+    request.resolves(reply(200, receipt));
+    await pull();
+    expect(saved[localId].status).to.equal('pending');
+  });
+
+  it('reconfirms an incomplete local receipt and propagates a failed final write', async () => {
+    saved[localId] = { key, status: 'completed', _rev: '0-1' };
+    request.resolves(reply(200, receipt));
+    db.put.onSecondCall().rejects(new Error('storage full'));
+    await expect(pull()).to.be.rejectedWith('storage full');
+    expect(saved[localId].status).to.equal('pending');
+    await pull();
+    expect(saved[localId].audit_checksum).to.equal(receipt.audit_checksum);
+  });
+
   it('does not overwrite a newer tab, or ignore a real local storage failure', async () => {
     db.get.onFirstCall().rejects(new Error('database unavailable'));
     await expect(pull()).to.be.rejectedWith('database unavailable');
@@ -112,6 +176,17 @@ describe('Field sync on the device', () => {
     await pull();
     await expect(pull()).to.be.rejectedWith('full');
     expect(request.called).to.equal(false);
+  });
+
+  it('requires the pending revision and leaves a concurrent update untouched', async () => {
+    db.put.onFirstCall().resolves({ ok: false });
+    await expect(pull()).to.be.rejectedWith('Incomplete field sync checkpoint write');
+    expect(request.called).to.equal(false);
+    db.put.onThirdCall().rejects({ status: 409 });
+    request.resolves(reply(200, receipt));
+    await pull();
+    expect(saved[localId].status).to.equal('pending');
+    expect(db.put.callCount).to.equal(3);
   });
 
   it('checks writes, duplicate downloads and missing conflict revisions before confirming', async () => {
@@ -124,7 +199,20 @@ describe('Field sync on the device', () => {
     expect(request.called).to.equal(false);
   });
 
+  it('checks the exact deletion list and acknowledgements without expecting rows from replicated writes', () => {
+    const batch = ['old', 'other'];
+    const removed = ['old'];
+    sync.verifyDeleteList(batch, removed);
+    sync.verifyWrites([{ ok: true, id: 'old' }], removed);
+    sync.verifyWrites([]);
+    expect(() => sync.verifyDeleteList(batch, ['old', 'old'])).to.throw('Invalid field sync deletion list');
+    expect(() => sync.verifyDeleteList(batch, ['new'])).to.throw('Invalid field sync deletion list');
+    expect(() => sync.verifyWrites([], removed)).to.throw('Incomplete field sync write');
+    expect(() => sync.verifyWrites([{ id: 'other', ok: true }], removed)).to.throw('Incomplete field sync write');
+  });
+
   it('finishes first boot only after a successful retry of a partial download', async () => {
+    const replication = firstBoot();
     const remote = { bulkGet: sinon.stub() };
     remote.bulkGet.onFirstCall().resolves({ results: [{ docs: [{ error: 'missing' }] }] });
     remote.bulkGet.resolves({ results: [{ docs: [{ ok: { _id: ids[0].id, _rev: ids[0].rev } }] }] });
@@ -133,14 +221,41 @@ describe('Field sync on the device', () => {
     db.replicate = { to: sinon.stub().resolves() };
     db.info = sinon.stub().resolves({ update_seq: 1 });
     sinon.stub(utils, 'fetchJSON').resolves(offer);
-    sinon.stub(formMedia, 'syncMedia').resolves();
-    sinon.stub(console, 'warn');
     request.resolves(reply(200, receipt));
     await expect(replication.replicate(remote, db)).to.be.rejectedWith('Incomplete field sync download');
     expect(saved['_local/initial-replication'].complete).not.to.equal(true);
+    expect(db.replicate.to.called).to.equal(false);
     expect(request.called).to.equal(false);
     await replication.replicate(remote, db);
     expect(saved['_local/initial-replication'].complete).to.equal(true);
     expect(saved[localId].status).to.equal('completed');
+  });
+
+  it('resumes a second batch from PouchDB without downloading the first 100 revisions twice', async () => {
+    const replication = firstBoot();
+    const local = new PouchDB('field-sync-retry', { adapter: 'memory' });
+    local.replicate = { to: sinon.stub().resolves() };
+    const revisions = Array.from({ length: 101 }, (_, i) => ({ id: 'doc-' + i, rev: '1-a' }));
+    const manifest = hash(revisions.map(({ id, rev }) => [id, rev]));
+    const payload = { ...offer.field_sync.payload, documents: revisions.length, manifest };
+    sinon.stub(utils, 'fetchJSON').resolves({ ...offer, doc_ids_revs: revisions, field_sync: { key, payload } });
+    const remote = { bulkGet: sinon.stub().callsFake(({ docs }) => Promise.resolve({
+      results: docs.map(({ id, rev }) => ({ docs: [{ ok: { _id: id, _rev: rev } }] })),
+    })) };
+    remote.bulkGet.onSecondCall().rejects(new Error('disconnected'));
+    request.resolves(reply(200, receipt));
+    try {
+      await expect(replication.replicate(remote, local)).to.be.rejectedWith('disconnected');
+      expect((await local.allDocs()).rows).to.have.length(100);
+      expect((await local.get('_local/initial-replication')).complete).not.to.equal(true);
+      expect(request.called).to.equal(false);
+      await replication.replicate(remote, local);
+      expect(remote.bulkGet.thirdCall.args[0].docs).to.deep.equal(revisions.slice(100));
+      expect((await local.allDocs()).rows).to.have.length(101);
+      expect((await local.get(localId)).status).to.equal('completed');
+      expect(local.replicate.to.calledOnce).to.equal(true);
+    } finally {
+      await local.destroy();
+    }
   });
 });

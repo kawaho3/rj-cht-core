@@ -14,7 +14,10 @@ const verifyManifest = async ({ field_sync: ticket, doc_ids_revs: revisions, las
     return;
   }
   const { version, documents, manifest, sequence: sequenceHash } = (ticket && ticket.payload) || {};
-  if (version !== 1 || !digest(ticket.key) || documents !== revisions.length ||
+  if (version !== 1 || !digest(ticket.key) || !Array.isArray(revisions) || documents !== revisions.length ||
+      sequence === undefined || sequence === null ||
+      revisions.some(row => !row || typeof row.id !== 'string' || !row.id || typeof row.rev !== 'string' || !row.rev) ||
+      new Set(revisions.map(row => row.id)).size !== revisions.length ||
       manifest !== await hash(revisions.map(({ id, rev }) => [id, rev])) || sequenceHash !== await hash(sequence)) {
     throw new Error('Invalid field sync manifest');
   }
@@ -34,11 +37,32 @@ const verifyBatch = (batch, docs) => {
   }
 };
 
-const verifyWrites = results => {
-  if (!Array.isArray(results) || results.some(row => row.error)) {
+const verifyDeleteList = (batch, ids) => {
+  const requested = new Set(batch);
+  if (!Array.isArray(ids) || ids.some(id => !requested.delete(id))) {
+    throw new Error('Invalid field sync deletion list');
+  }
+};
+
+// PouchDB returns only errors for new_edits:false. Ordinary deletions must acknowledge each requested ID.
+const verifyWrites = (results, deletedIds) => {
+  if (!Array.isArray(results) || results.some(row => !row || row.error || row.ok === false) ||
+      (deletedIds && (results.length !== deletedIds.length ||
+        results.some((row, i) => row.ok !== true || row.id !== deletedIds[i])))) {
     throw new Error('Incomplete field sync write');
   }
 };
+
+const statuses = [
+  ['queued'], ['counts_match', 'counts_changed'], ['sequence_match', 'sequence_changed'],
+  ['completed', 'refresh_required'],
+];
+
+const validReceipt = receipt => receipt && receipt.version === 1 &&
+  digest(receipt.id) && digest(receipt.audit_checksum) &&
+  receipt.total_steps === 3 && Number.isInteger(receipt.completed_steps) &&
+  receipt.completed_steps >= 0 && receipt.completed_steps < statuses.length &&
+  statuses[receipt.completed_steps].includes(receipt.status);
 
 const confirm = async (ticket, signal) => {
   const options = { credentials: 'same-origin', redirect: 'error', signal };
@@ -48,22 +72,67 @@ const confirm = async (ticket, signal) => {
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': ticket.key },
     body: JSON.stringify(ticket.payload),
   });
-  if (!response.ok) {
+  if (response.status !== 200 && response.status !== 202) {
     return;
   }
   let receipt = await response.json();
-  const id = receipt.id;
-  if (response.status === 202 && digest(id)) {
-    const progress = await fetch(`${ENDPOINT}/${id}`, options);
-    if (!progress.ok) {
+  if (!validReceipt(receipt)) {
+    return;
+  }
+  const { id } = receipt;
+  // One POST can start three asynchronous stages. Poll the same job within the original deadline.
+  if (response.status === 202) {
+    for (const wait of [0, 25, 50]) {
+      if (wait) {
+        await new Promise(resolve => setTimeout(resolve, wait));
+      }
+      if (signal.aborted) {
+        return;
+      }
+      const progress = await fetch(`${ENDPOINT}/${id}`, options);
+      if (progress.status !== 200) {
+        return;
+      }
+      const next = await progress.json();
+      if (!validReceipt(next) || next.id !== id || next.completed_steps < receipt.completed_steps) {
+        return;
+      }
+      receipt = next;
+      if (receipt.completed_steps === 3) {
+        break;
+      }
+    }
+  }
+  if (receipt.completed_steps === 3) {
+    return { id, status: receipt.status, audit_checksum: receipt.audit_checksum };
+  }
+};
+
+const getReceipt = async ticket => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 350);
+  try {
+    return await confirm(ticket, controller.signal).catch(() => {
+      console.warn('Field sync confirmation deferred until the next verified pull');
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const save = async (db, doc) => {
+  try {
+    const result = await db.put(doc);
+    if (!result || typeof result.rev !== 'string' || !result.rev || result.ok === false) {
+      throw new Error('Incomplete field sync checkpoint write');
+    }
+    return result.rev;
+  } catch (err) {
+    // A concurrent tab may already have advanced the checkpoint.
+    if (err.status === 409) {
       return;
     }
-    receipt = await progress.json();
-  }
-  const { version, status, audit_checksum } = receipt;
-  if (version === 1 && digest(id) && receipt.id === id && digest(audit_checksum) &&
-      ['completed', 'refresh_required'].includes(status)) {
-    return { id, status, audit_checksum };
+    throw err;
   }
 };
 
@@ -87,36 +156,18 @@ const checkpoint = async (db, ticket, revisions) => {
       throw err;
     }
   }
-  if (previous && previous.key === ticket.key && previous.status === 'completed') {
+  if (previous && previous.key === ticket.key && previous.status === 'completed' &&
+      digest(previous.id) && digest(previous.audit_checksum)) {
     return;
   }
 
   // Only retry on a fresh authorized pull with the same key. Newer manifests supersede old pending work.
   const pending = { _id: LOCAL_ID, _rev: previous && previous._rev, key: ticket.key, status: 'pending' };
-  let saved;
-  try {
-    saved = await db.put(pending);
-  } catch (err) {
-    if (err.status === 409) {
-      return;
-    }
-    throw err;
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 350);
-  try {
-    const receipt = await confirm(ticket, controller.signal);
-    if (receipt) {
-      await db.put({ ...pending, _rev: saved.rev, ...receipt });
-    }
-  } catch (err) {
-    // A concurrent tab may also have advanced the checkpoint.
-    if (err.status !== 409) {
-      console.warn('Field sync confirmation deferred until the next verified pull');
-    }
-  } finally {
-    clearTimeout(timer);
+  const rev = await save(db, pending);
+  const receipt = rev && await getReceipt(ticket);
+  if (receipt) {
+    await save(db, { ...pending, _rev: rev, ...receipt });
   }
 };
 
-module.exports = { verifyManifest, verifyBatch, verifyWrites, checkpoint };
+module.exports = { verifyManifest, verifyBatch, verifyDeleteList, verifyWrites, checkpoint };

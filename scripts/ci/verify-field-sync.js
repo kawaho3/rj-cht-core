@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { performance } = require('node:perf_hooks');
 const { EVENT } = require('../../core/offline-first/offline_first_chw_field_sync_hardening_schema');
+const { verifyManifest } = require('../../webapp/src/js/bootstrapper/field-sync');
 
 const base = 'http://127.0.0.1:8080';
 const endpoint = base + '/api/v2/rj_cht_core/offline-first-chw-field-sync-hardening';
@@ -45,8 +46,10 @@ const run = async () => {
   const other = await session(RJ_OTHER_USER, RJ_OTHER_PASSWORD);
   const ids = await request(base + '/api/v1/replication/get-ids', { headers });
   assert.equal(ids.status, 200);
-  const { field_sync, doc_ids_revs } = await ids.json();
+  const response = await ids.json();
+  const { field_sync, doc_ids_revs } = response;
   assert(field_sync, 'Enable field sync and assign a facility');
+  assert.deepEqual(await verifyManifest(response), field_sync, 'The device must accept the issued manifest');
   const { key, payload } = field_sync;
   assert.equal(payload.documents, doc_ids_revs.length);
   const post = (auth, body = payload) => request(endpoint, {
@@ -64,8 +67,12 @@ const run = async () => {
   assert.equal(events.status, 200);
   const stream = await events.text();
   assert.equal(stream.split('event: ' + EVENT).length, 5);
+  const history = stream.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+  assert.deepEqual(history.map(event => event.index), [1, 2, 3, 4]);
+  assert(history.every(event => event.id === results[0].id && event.version === 1));
   const job = await (await request(url, { headers })).json();
   assert.equal(job.completed_steps, 3);
+  assert.equal(job.audit_checksum, history.at(-1).audit_checksum);
   assert(['completed', 'refresh_required'].includes(job.status));
   assert.equal((await (await post(headers)).json()).audit_checksum, job.audit_checksum);
   assert.equal((await request(url + '/events', { headers: { ...headers, 'Last-Event-ID': '4' } })).status, 204);
@@ -74,7 +81,8 @@ const run = async () => {
   assert.equal((await post(other)).status, 409);
   assert.equal((await post(headers, { ...payload, version: 2 })).status, 400);
   assert.equal((await request(url)).status, 401);
-  console.log(JSON.stringify({ status: job.status, transitions: 4, replay: true, isolated: true }));
+  console.log(JSON.stringify({ status: job.status, documents: payload.documents, transitions: 4,
+    replay: true, isolated: true }));
   await measure(url, headers);
 };
 

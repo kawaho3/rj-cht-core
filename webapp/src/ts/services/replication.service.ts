@@ -80,11 +80,14 @@ export class ReplicationService {
         { responseType: 'json' }
       );
       const localIdsToDelete = (await lastValueFrom(getDeleteListReq)).doc_ids;
+      if (strict) {
+        fieldSync.verifyDeleteList(batch, localIdsToDelete);
+      }
       const deleteDocs = localIdsToDelete
         .map(id => ({ _id: id, _rev: localIdRevMap[id], _deleted: true, purged: true }));
       const results = await this.dbService.get().bulkDocs(deleteDocs);
       if (strict) {
-        fieldSync.verifyWrites(results);
+        fieldSync.verifyWrites(results, localIdsToDelete);
       }
       nbrDeletes += deleteDocs.length;
     }

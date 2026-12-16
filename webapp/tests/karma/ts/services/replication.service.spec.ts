@@ -79,7 +79,10 @@ describe('Replication service', () => {
     });
 
     it('persists a receipt only after verifying the local revision', async () => {
-      const receipt = { version: 1, id: 'b'.repeat(64), audit_checksum: 'c'.repeat(64), status: 'completed' };
+      const receipt = {
+        version: 1, id: 'b'.repeat(64), audit_checksum: 'c'.repeat(64), status: 'completed',
+        total_steps: 3, completed_steps: 3,
+      };
       confirm.resolves(new Response(JSON.stringify(receipt)));
       expect(await service.replicateFrom()).to.deep.equal({ read_docs: 1 });
       expect(localDb.revsDiff.args).to.deep.equal([[{ one: ['1-a'] }]]);
@@ -119,6 +122,28 @@ describe('Replication service', () => {
       http.post.returns(of({ doc_ids: ['old'] }));
       localDb.bulkDocs.resolves([{ error: 'conflict' }]);
       await rejectPull('Incomplete field sync write');
+    });
+
+    it('rejects a purge outside the requested batch or a duplicate before modifying local records', async () => {
+      localDb.allDocs.resolves({ rows: [{ id: 'one', value: { rev: '1-a' } }, { id: 'old', value: { rev: '1' } }] });
+      for (const doc_ids of [['one'], ['unrequested'], ['old', 'old']]) {
+        http.post.returns(of({ doc_ids }));
+        await rejectPull('Invalid field sync deletion list');
+      }
+      expect(localDb.bulkDocs.called).to.equal(false);
+    });
+
+    it('requires one successful write per requested deletion before confirming', async () => {
+      localDb.allDocs.resolves({ rows: [{ id: 'one', value: { rev: '1-a' } }, { id: 'old', value: { rev: '1' } }] });
+      http.post.returns(of({ doc_ids: ['old'] }));
+      for (const results of [[], [{ ok: true, id: 'other' }], [{ ok: false, id: 'old' }]]) {
+        localDb.bulkDocs.resolves(results);
+        await rejectPull('Incomplete field sync write');
+      }
+      localDb.bulkDocs.resolves([{ ok: true, id: 'old', rev: '2-a' }]);
+      confirm.resolves(new Response('', { status: 503 }));
+      expect(await service.replicateFrom()).to.deep.equal({ read_docs: 1 });
+      expect(confirm.calledOnce).to.equal(true);
     });
 
     it('leaves failed form downloads for the next pull', async () => {

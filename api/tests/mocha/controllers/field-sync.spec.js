@@ -359,4 +359,19 @@ describe('R39-F01 field sync', () => {
     resume({ update_seq: 'seq' });
     await new Promise(resolve => setImmediate(resolve));
   });
+
+  it('stops streaming new progress after the worker loses access to the original assignment', async () => {
+    let release;
+    db.medic.info.returns(new Promise(resolve => release = resolve));
+    const { id } = await (await submit()).json();
+    const ongoing = await stream(id);
+    expect(ongoing.status).to.equal(200);
+    user.facility_id = ['another-facility'];
+    release({ update_seq: 'seq' });
+    const data = await ongoing.text();
+    expect(data).to.include('event: error').and.include('NOT_FOUND');
+    expect(data).not.to.include('"status":"completed"');
+    expect(data).not.to.include('another-facility');
+    expect((await stream(id)).status).to.equal(404);
+  });
 });

@@ -21,13 +21,26 @@ node scripts/ci/verify-field-sync.js
 
 The script is restricted to loopback port 8080. It exercises authenticated control requests and SSE, checks account isolation and reports p95 and throughput for 512 receipt reads at concurrency 16. It does not run the webapp or load-test clinical replication. The standalone performance target is p95 below 180 ms and 500 control operations per second per API pod within 1.2 GB. Evaluate those limits on the target infrastructure.
 
+## Reproduce the automated checks
+
+The Offline field sync workflow runs the device tests alone and after the bootstrapper suite, then exercises subsequent pulls in Chrome. From the repository root with locked dependencies installed, run the following checks. The first-boot test disconnects on the second batch and verifies that PouchDB retains the first 100 revisions and downloads only the last revision on retry.
+
+```sh
+./node_modules/.bin/mocha --fail-zero --forbid-only --forbid-pending webapp/tests/mocha/unit/field-sync.spec.js
+UNIT_TEST_ENV=1 ./node_modules/.bin/mocha --fail-zero --forbid-only --forbid-pending api/tests/mocha/controllers/field-sync.spec.js
+```
+
+For a full local service check, use `bash scripts/ci/test-field-sync-instance.sh` with Docker Compose v2, Node 22, curl, jq and OpenSSL. Keep ports 8080 and 8443 free. The script creates a fresh Compose project, generates two offline accounts in separate facilities, runs the smoke test and removes the project and volumes on exit. It never needs production credentials. Repeated reads of one receipt measure a single access pattern. Shared CI runners cannot establish deployment capacity.
+
 ## Pull and resume
 
 1. The existing CHT permissions and purge rules supply the authorized revision list on `GET /api/v1/replication/get-ids`. Eligible users also receive `field_sync.key` and `field_sync.payload`. The key signs a versioned manifest for their account, contact, assigned facilities and roles.
 2. First boot and later pulls verify SHA-256 over the ordered JSON array of `[id, rev]` pairs and over the JSON sequence value. Partial downloads and failed writes abort the pull. Before saving progress the device checks that the exact revisions are present in local PouchDB, including conflict leaves. Normal CHT sync retries missing revisions on the next pull. Optional media continues to use its existing separate cache and retry policy.
 3. The device stores one non-replicating `_local/rj-field-sync-v1` record in the user's database. It posts only the v1 metadata to the [OpenAPI endpoint](openapi.yml) with the signed `Idempotency-Key`. No document IDs, clinical content, account identifiers or credentials belong in that payload. A pending receipt survives disconnection. After a fresh verified pull the client retries the same authorized key or replaces it with the newer manifest. It never blindly replays work from a former assignment.
 4. The server compiles the fixed three-step dependency graph. It compares the caller's existing replication health count and the CouchDB sequence, then commits `completed` or `refresh_required`. The latter means that the next pull should re-evaluate the manifest. Concurrent writes elsewhere in the database can change the sequence. The receipt covers the metadata comparison only. Clinical completeness, upload success and device integrity require separate checks.
-5. Read the receipt at its `Location` or append `/events` to stream progress. The event name is `com.vitatalent.r39.offline_first_chw_field_sync_hardening.v1`. Reconnect using the last one-based event ID. A fully consumed terminal stream returns 204. Repeat the same POST after interruption to restart unfinished work. Reading a receipt does not enqueue a job.
+5. Read the receipt at its `Location` or append `/events` to stream progress. The server checks the session and current assignment again before each progress poll. The event name is `com.vitatalent.r39.offline_first_chw_field_sync_hardening.v1`. Reconnect using the last one-based event ID. A fully consumed terminal stream returns 204. Repeat the same POST after interruption to restart unfinished work. Reading a receipt does not enqueue a job.
+
+The device follows a 202 response with up to three reads of the same job within the confirmation budget. Only a valid three-step terminal receipt can replace the pending checkpoint. If the server remains busy, the next verified pull can resume confirmation. Local storage failures surface to the caller. An update by another tab wins a revision conflict. For subsequent pulls, the client also rejects unexpected or duplicate deletion IDs and requires a successful acknowledgement for each deletion.
 
 ## Operations and privacy
 

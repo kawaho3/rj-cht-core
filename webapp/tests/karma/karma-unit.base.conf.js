@@ -11,6 +11,8 @@ module.exports = {
     captureConsole: true,
   },
   reporters: ['mocha', 'coverage'],
+  failOnSkippedTests: true,
+  failOnEmptyTestSuite: true,
   mochaReporter: {
     output: 'full',
     showDiff: true,

@@ -157,10 +157,15 @@ jobs:
       - run: mkdir -p tests/logs
       - run: echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
 
-      - name: Pre-pull registry image from Public ECR
+      - name: Pre-pull registry image for k3d
         run: |
-          docker pull public.ecr.aws/docker/library/registry:2
-          docker tag public.ecr.aws/docker/library/registry:2 registry:2
+          mirror=public.ecr.aws/docker/library/registry:2
+          if docker pull "$mirror"; then
+            docker tag "$mirror" registry:2
+          else
+            echo "::warning::Registry mirror unavailable. Trying the official Docker Hub image."
+            docker pull registry:2
+          fi
 
       - uses: nolar/setup-k3d-k3s@62c9d1bd2bc843275c85d2e7dcd696edc1160eee  # v1
         with:

@@ -56,6 +56,34 @@ test('k3d uses a non-privileged HTTPS port for the load balancer and test client
   assert.equal(client.stdout.trim(), 'https://localhost:' + port);
 });
 
+test('k3d can fetch the registry after throttling and fails if no image is available', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const command = workflow('build').jobs['tests-k3d'].steps.find(step => step.name?.startsWith('Pre-pull registry'));
+  assert.ok(command?.run);
+  fs.writeFileSync(path.join(dir, 'docker'), [
+    '#!/bin/bash',
+    'echo "$*"',
+    'case "$1 $2" in',
+    '  "pull public.ecr.aws/docker/library/registry:2") exit "$MIRROR" ;;',
+    '  "pull registry:2") exit "$OFFICIAL" ;;',
+    '  "tag public.ecr.aws/docker/library/registry:2") exit "$TAG" ;;',
+    '  *) exit 2 ;;',
+    'esac',
+  ].join('\n'), { mode: 0o700 });
+  const run = (mirror, official, tag = 0) => spawnSync('/bin/bash', ['-ec', command.run], {
+    env: { PATH: dir, MIRROR: mirror, OFFICIAL: official, TAG: tag }, encoding: 'utf8',
+  });
+  const first = run(0, 1);
+  assert.equal(first.status, 0);
+  assert.match(first.stdout, /tag public\.ecr\.aws\/docker\/library\/registry:2 registry:2/);
+  const fallback = run(1, 0);
+  assert.equal(fallback.status, 0);
+  assert.match(fallback.stdout, /pull registry:2/);
+  assert.notEqual(run(1, 1).status, 0);
+  assert.notEqual(run(0, 0, 1).status, 0);
+});
+
 test('the wider build gate keeps its mandatory jobs and desktop and mobile matrix once installed', () => {
   const build = workflow('build').jobs;
   const standalone = workflow('ci-standalone-verify').jobs;

@@ -80,6 +80,8 @@ services:
       RJ_FIELD_SYNC_SECRET: ${RJ_FIELD_SYNC_SECRET:-}
       <<: *app-environment
       UPGRADE_SERVICE_URL: http://127.0.0.1:5100
+      WORKSPACES_ENABLED: ${WORKSPACES_ENABLED:-false}
+      WORKSPACE_WEBHOOK_SECRET: ${WORKSPACE_WEBHOOK_SECRET:-}
     depends_on:
       - haproxy
     healthcheck:

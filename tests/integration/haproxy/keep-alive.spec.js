@@ -33,8 +33,6 @@ describe('logging in through API directly', () => {
     await runScript();
     const logs = await getLogs();
 
-    console.log(logs);
-
     expect(logs).to.not.include('HTTP/1.1 400 Bad Request');
 
     expect(logs).to.include('HTTP/1.1 302 Found');

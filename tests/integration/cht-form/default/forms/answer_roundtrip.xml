@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<h:html xmlns="http://www.w3.org/2002/xforms" xmlns:h="http://www.w3.org/1999/xhtml">
+  <h:head>
+    <h:title>Answer round trip</h:title>
+    <model>
+      <instance>
+        <data id="answer_roundtrip">
+          <note/>
+          <amount/>
+          <meta tag="hidden"><instanceID/></meta>
+        </data>
+      </instance>
+      <bind nodeset="/data/note" type="string"/>
+      <bind nodeset="/data/amount" type="decimal"/>
+      <bind nodeset="/data/meta/instanceID" type="string" calculate="concat('uuid:', uuid())"/>
+    </model>
+  </h:head>
+  <h:body>
+    <input ref="/data/note"><label>Note</label></input>
+    <input ref="/data/amount"><label>Amount</label></input>
+  </h:body>
+</h:html>

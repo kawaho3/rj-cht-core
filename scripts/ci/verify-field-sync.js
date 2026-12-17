@@ -17,27 +17,31 @@ const session = async (name, password) => {
   return { cookie: cookie.split(';')[0] };
 };
 
-const measure = async (url, headers) => {
+const checkPerformance = (timings, elapsed) => {
+  assert.equal(timings.length, 512, 'Expected 512 receipt reads');
+  assert(Number.isFinite(elapsed) && elapsed > 0, 'Invalid elapsed time');
+  assert(timings.every(value => Number.isFinite(value) && value >= 0), 'Invalid receipt timing');
+  const p95 = timings.toSorted((a, b) => a - b)[Math.ceil(timings.length * 0.95) - 1];
+  const throughput = timings.length * 1000 / elapsed;
+  assert(p95 < 180, 'Receipt p95 latency must be below 180 ms. Measured ' + p95.toFixed(3) + ' ms');
+  assert(throughput >= 500, 'Receipt throughput must be at least 500 reads/s. Measured ' + throughput.toFixed(2));
+  return { reads: timings.length, p95_ms: Number(p95.toFixed(2)), reads_per_second: Math.floor(throughput) };
+};
+
+const measure = async (read, expected) => {
   const timings = [];
   const start = performance.now();
   const worker = async () => {
     for (let i = 0; i < 32; i++) {
       const before = performance.now();
-      const response = await request(url, { headers });
+      const response = await read();
       assert.equal(response.status, 200);
-      await response.json();
+      assert.deepEqual(await response.json(), expected, 'Field sync receipt changed during measurement');
       timings.push(performance.now() - before);
     }
   };
   await Promise.all(Array.from({ length: 16 }, worker));
-  const elapsed = performance.now() - start;
-  timings.sort((a, b) => a - b);
-  const p95 = timings[Math.ceil(timings.length * 0.95) - 1];
-  const throughput = timings.length * 1000 / elapsed;
-  console.log(JSON.stringify({
-    reads: timings.length, p95_ms: Number(p95.toFixed(2)), reads_per_second: Math.floor(throughput),
-    meets_latency_target: p95 < 180, meets_throughput_target: throughput >= 500,
-  }));
+  return checkPerformance(timings, performance.now() - start);
 };
 
 const run = async () => {
@@ -83,10 +87,15 @@ const run = async () => {
   assert.equal((await request(url)).status, 401);
   console.log(JSON.stringify({ status: job.status, documents: payload.documents, transitions: 4,
     replay: true, isolated: true }));
-  await measure(url, headers);
+  const read = () => request(url, { headers });
+  console.log(JSON.stringify(await measure(read, job)));
 };
 
-run().catch(error => {
-  console.error(error.message);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  run().catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { measure, checkPerformance };

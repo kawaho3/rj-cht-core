@@ -1,5 +1,7 @@
 # AGENTS.md — CHT Core Quick Reference
 
+Before implementing a feature, read [tracker #1](https://github.com/kawaho3/rj-cht-core/issues/1), the feature issue, existing PRs and their failure logs. Continue on an existing branch when it already covers the task. Preserve prior fixes. Add a test for each new failure and show how the test fails before the fix. Use [the PR checklist](scripts/ci/PR_CHECKLIST.md) before opening or updating a PR.
+
 ## MCP Servers
 
 AI agents should query these MCP servers for detailed project information:
@@ -137,7 +139,7 @@ For full testing guide, query the CHT Docs MCP or see https://docs.communityheal
 
 ## Static Analysis
 
-ESLint (flat config at `eslint.config.js`) and SonarCloud both gate PRs. Run `npm run lint` before every commit.
+Run `npm run lint` before every commit. It runs ESLint, link checks and ShellCheck.
 
 For details, query the CHT Docs MCP or see https://docs.communityhealthtoolkit.org/community/contributing/code/static-analysis/
 
@@ -156,20 +158,16 @@ The parenthetical must contain the issue number, not a component name.
 
 ### Branching
 
-- Branch off `master`; open PRs against `master`
+- Branch off `main` and open PRs against `main`
 - Branch naming: `<issue-number>-short-description`
 
 ---
 
 ## CI
 
-GitHub Actions runs on Node 22.15. The main CI pipeline runs:
+Match CI with Node 22.23.4 and npm 10.9.x. Prepare fixtures, run `npm run check:pr`, `npm run test:regressions`, lint, translations, the affected suites and production build. Use synthetic records and fake provider responses. Check persisted fields and exports, including access after a session change.
 
-1. `npm run lint`
-2. `npm run unit`
-3. `npm run integration-api`
-
-E2e and full integration tests run on separate CI jobs (require Docker image builds).
+**PR quality gate** summarizes the required jobs. Keep tests enabled and address the first failed step. Document actual commands, results, unverified cases and their owners in the PR. Link the feature issue using `Closes #N`. Use `Refs #1` for shared work so the tracker stays open. Follow the handoff instructions on the tracker.
 
 ---
 

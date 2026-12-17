@@ -1,24 +1,25 @@
 name: Standalone verification
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: standalone-verification-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
+  COUCH_URL: http://admin:pass@localhost:5984/medic-test
   NODE_OPTIONS: --max-old-space-size=6144
   HUSKY: "0"
 
 jobs:
   verify:
-    if: github.repository == 'kawaho3/rj-cht-core'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -53,6 +54,7 @@ jobs:
           }
           JS
       - name: Install locked dependencies and apply patches
+        id: install
         run: |
           npm ci --no-audit --no-fund
           npm exec --no -- patch-package --error-on-fail
@@ -64,22 +66,28 @@ jobs:
           COUCHDB_SECRET: compose-validation
         run: docker compose -f docker-compose.local.yml config --quiet
       - name: Lint
+        id: lint
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck
           cp /usr/bin/shellcheck node_modules/shellcheck/bin/shellcheck
           npm run lint
       - name: Prepare unit test fixtures
+        if: ${{ !cancelled() && steps.lint.outcome != 'skipped' }}
+        id: fixtures
         run: |
           VERSION="$(node -p 'require("./package.json").version')-rj-ci" npm run build-ddocs
           ./scripts/build/build-config.sh
       - name: Unit tests
+        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
+        id: unit
         env:
-          COUCH_URL: http://admin:pass@localhost:5984/medic-test
           NO_COLOR: "1"
         run: |
           set -o pipefail
+          failed=0
           for suite in unit-shared-lib unit-api unit-sentinel; do
+            echo "::group::$suite"
             log="$RUNNER_TEMP/$suite.log"
             if ! npm run "$suite" 2>&1 | tee "$log"; then
               echo "::error title=Unit suite failed::$suite"
@@ -88,6 +96,130 @@ jobs:
                   gsub(/%/, "%25")
                   print "::error::" substr($0,1,200)
                 }'
-              exit 1
+              failed=1
+              echo "- $suite failed" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- $suite passed" >> "$GITHUB_STEP_SUMMARY"
             fi
+            echo "::endgroup::"
           done
+          exit "$failed"
+      - name: Test permissions, delivery, retries and feature regressions
+        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
+        id: regressions
+        run: npm run test:regressions
+      - name: Enforce test selection and check the gate
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: selection
+        run: npm run check:pr
+      - name: Check server suite results
+        if: always()
+        env:
+          LINT: ${{ steps.lint.outcome }}
+          FIXTURES: ${{ steps.fixtures.outcome }}
+          UNIT: ${{ steps.unit.outcome }}
+          REGRESSIONS: ${{ steps.regressions.outcome }}
+          SELECTION: ${{ steps.selection.outcome }}
+        run: |
+          echo "Lint $LINT · fixtures $FIXTURES · server units $UNIT · regressions $REGRESSIONS · test selection $SELECTION" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$UNIT" == skipped ]]; then
+            echo "Server unit suites blocked by setup or fixture generation. Check the first failed step." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          [[ "$LINT $FIXTURES $UNIT $REGRESSIONS $SELECTION" == "success success success success success" ]]
+
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 22.23.4
+      - run: npm ci --no-audit --no-fund
+      - name: Prepare app and browser fixtures
+        id: prepare
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          VERSION="$(node -p 'require("./package.json").version')-rj-ci"
+          export VERSION
+          ./scripts/build/build-prepare.sh
+      - name: Admin
+        id: admin
+        run: npm run unit-admin
+      - name: Webapp time zones
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        id: dates
+        run: npm run --prefix webapp unit:mocha:tz
+      - name: Webapp
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        id: webapp
+        run: npm run --prefix webapp unit -- --watch=false --progress=false
+      - name: Form component
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        id: forms
+        run: npm run --prefix webapp unit:cht-form -- --watch=false --progress=false
+      - name: Browser suite results
+        if: always()
+        env:
+          ADMIN: ${{ steps.admin.outcome }}
+          DATES: ${{ steps.dates.outcome }}
+          APP: ${{ steps.webapp.outcome }}
+          FORMS: ${{ steps.forms.outcome }}
+        run: |
+          {
+            echo "- Admin $ADMIN"
+            echo "- Webapp time zones $DATES"
+            echo "- Webapp $APP"
+            echo "- Form component $FORMS"
+            echo "A skipped browser suite means setup failed or the run was cancelled."
+          } >> "$GITHUB_STEP_SUMMARY"
+          [[ "$ADMIN $DATES $APP $FORMS" == "success success success success" ]]
+
+  services:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unit-nginx, unit-haproxy, unit-haproxy-healthcheck, unit-couchdb, integration-api]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 22.23.4
+      - uses: ./.github/actions/bump-system-ulimit
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y bats
+          npm ci --no-audit --no-fund
+      - name: Test services
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          if [[ "$SUITE" == integration-api ]]; then
+            VERSION="$(node -p 'require("./package.json").version')-rj-ci" npm run build-ddocs
+            ./scripts/build/build-config.sh
+          fi
+          npm run "$SUITE"
+
+  required:
+    if: always()
+    needs: [verify, browser, services]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every standalone suite
+        env:
+          SERVER: ${{ needs.verify.result }}
+          BROWSER: ${{ needs.browser.result }}
+          SERVICES: ${{ needs.services.result }}
+        run: |
+          echo "Server $SERVER · browser $BROWSER · services $SERVICES" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$SERVER $BROWSER $SERVICES" == "success success success" ]]

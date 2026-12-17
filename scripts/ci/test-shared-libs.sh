@@ -13,6 +13,7 @@ set +e
 
 FAILED_LIBS_DETAILS=""
 FAILED_LIBS_SUMMARY=""
+TESTED_LIBS=0
 FAIL_COUNT=0
 FINAL_EXIT_CODE=0
 LIBS_DIR="${LIBS_DIR:-shared-libs}"
@@ -32,6 +33,7 @@ for lib in "$LIBS_DIR"/*/; do
 
   # Remove trailing slash and extract the pure folder name
   lib_name=$(basename "$lib")
+  TESTED_LIBS=$((TESTED_LIBS + 1))
   
   echo ""
   echo ">>> Testing shared-lib: $lib_name"
@@ -110,6 +112,11 @@ echo ""
 echo "$SEPARATOR"
 echo "Shared Libs Test Suite Complete"
 echo "$SEPARATOR"
+
+if [[ $TESTED_LIBS -eq 0 ]]; then
+  echo "No shared-library test suites found under $LIBS_DIR" >&2
+  exit 1
+fi
 
 if [[ $FAIL_COUNT -gt 0 ]]; then
   echo -e "ERROR: The following $FAIL_COUNT shared lib(s) failed their tests:" >&2

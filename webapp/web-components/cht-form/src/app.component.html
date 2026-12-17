@@ -6,7 +6,45 @@
           <div class="report-wrap">
             <div class="body">
               <div [attr.id]="formId" class="enketo" [attr.data-editing]="editing">
-                <div class="container pages"></div>
+                <div class="container pages" [chtVoiceEntry]="voiceLanguage" #voiceEntry="chtVoiceEntry"></div>
+                @if (voiceEntry.labels; as labels) {
+                  <section class="voice-entry" [attr.lang]="voiceEntry.language">
+                    <strong dir="auto" [title]="voiceEntry.question">{{ voiceEntry.question }}</strong>
+                    <div role="status">
+                      @switch (voiceEntry.state()) {
+                        @case ('listening') { <div>{{ labels.listening }}</div> }
+                        @case ('error') { <div>{{ labels.error }}</div> }
+                        @case ('review') {
+                          <div>{{ labels.review }}</div>
+                          <output dir="auto">{{ voiceEntry.preview }}</output>
+                        }
+                      }
+                    </div>
+                    <div class="voice-actions">
+                      @if (voiceEntry.state() === 'ready' || voiceEntry.state() === 'error') {
+                        <select #locale class="form-control" [attr.aria-label]="labels.language"
+                            [value]="voiceEntry.language" (change)="voiceEntry.setLanguage(locale.value)">
+                          <option value="en-IN" lang="en">English (India)</option>
+                          <option value="hi-IN" lang="hi">हिन्दी</option>
+                        </select>
+                        <button type="button" class="btn btn-default dictate" (click)="voiceEntry.listen()"
+                            [attr.aria-description]="labels.disclosure">
+                          <i class="fa fa-microphone" aria-hidden="true"></i> {{ labels.start }}
+                        </button>
+                        <small>{{ labels.disclosure }}</small>
+                      } @else {
+                        @if (voiceEntry.state() === 'review') {
+                          <button type="button" class="btn btn-primary apply" (click)="voiceEntry.apply()">
+                            {{ labels.apply }}
+                          </button>
+                        }
+                        <button type="button" class="btn btn-default discard" (click)="voiceEntry.discard()">
+                          {{ labels.discard }}
+                        </button>
+                      }
+                    </div>
+                  </section>
+                }
                 <div class="form-footer">
                   <button (click)="cancelForm()" class="btn btn-link cancel"
                       [disabled]="status?.saving">{{'Cancel' | translate}}</button>

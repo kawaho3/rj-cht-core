@@ -1,0 +1,50 @@
+@import (reference) 'variables';
+
+.voice-entry {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin: 0 20px 12px;
+  padding: 12px;
+  border: 1px solid @separator-color;
+  border-radius: 6px;
+  background: @form-background-color;
+  overflow-wrap: anywhere;
+
+  strong {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .voice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  select {
+    width: auto;
+  }
+
+  .fa-microphone {
+    margin-inline-end: 4px;
+  }
+
+  small {
+    color: @text-secondary-color;
+  }
+
+  output {
+    max-height: 20vh;
+    margin-top: 6px;
+    padding: 8px;
+    overflow-y: auto;
+    background: @background-color;
+    color: @text-normal-color;
+    white-space: pre-wrap;
+  }
+}

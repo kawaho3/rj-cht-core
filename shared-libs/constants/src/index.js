@@ -74,6 +74,7 @@ const PREFIXES = {
   FORM: 'form:',
   UI_EXTENSION: `${DOC_TYPES.UI_EXTENSION}:`,
   ARCHIVE_JOB: 'archive:',
+  FOLLOWUP_RECALL: 'followup-recall:',
 };
 
 module.exports = {

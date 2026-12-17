@@ -1,0 +1,88 @@
+<section>
+  <legend>
+    <span translate>admin.webhooks</span>
+    <button class="btn btn-default btn-sm pull-right" ng-if="draft" ng-click="reload()" ng-disabled="loading || saving">
+      <i class="fa fa-refresh" aria-hidden="true"></i> <span translate>Reload</span>
+    </button>
+  </legend>
+  <div ng-if="error" class="alert alert-danger" role="alert" translate>{{error}}</div>
+  <div class="loader" ng-if="loading"></div>
+  <div ng-if="status && !loading">
+    <p ng-if="!status.destinations.length" translate>admin.webhooks.empty</p>
+    <table class="table table-striped" ng-if="status.destinations.length">
+      <thead>
+        <tr>
+          <th translate>Name</th>
+          <th translate>admin.webhooks.delivered</th>
+          <th translate>admin.webhooks.retry</th>
+          <th translate>admin.webhooks.last</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr ng-repeat="item in status.destinations track by item.name">
+          <td>
+            <details ng-if="!item.invalid">
+              <summary>{{item.name}} · {{item.form}}</summary>
+              <div style="overflow-wrap:anywhere">{{item.url}}</div>
+              <div ng-repeat="(target, source) in item.mapping">{{source}} → {{target}}</div>
+            </details>
+            <span ng-if="item.invalid">{{item.name}} · {{'admin.webhooks.invalid' | translate}}</span>
+          </td>
+          <td>{{item.delivered}}</td>
+          <td><span ng-class="{'label label-warning': item.queued}">{{item.queued}}</span></td>
+          <td>{{(item.lastDelivery | date:'medium') || '—'}}</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <form name="webhookForm" ng-submit="webhookForm.$valid && create()" novalidate>
+      <fieldset ng-disabled="saving">
+        <legend translate>admin.webhooks.new</legend>
+        <div class="row">
+          <div class="form-group col-sm-6">
+            <label for="webhook-name" translate>Name</label>
+            <input id="webhook-name" class="form-control" ng-model="draft.name" required
+                   pattern="[a-zA-Z_][a-zA-Z0-9_\-]{0,63}" placeholder="visit_summary">
+          </div>
+          <div class="form-group col-sm-6">
+            <label for="webhook-form" translate>admin.webhooks.form</label>
+            <input id="webhook-form" class="form-control" ng-model="draft.form" required placeholder="visit">
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="webhook-url" translate>admin.webhooks.url</label>
+          <input id="webhook-url" class="form-control" type="url" ng-model="draft.url" required
+                 placeholder="https://example.org/visits">
+          <p class="help-block"><span translate>admin.webhooks.credential</span>
+            <code>PUT /api/v1/credentials/webhook-{{draft.name || 'visit_summary'}}</code>
+          </p>
+        </div>
+        <p translate>admin.webhooks.fields</p>
+        <div class="row" ng-repeat="field in draft.fields track by $index">
+          <div class="form-group col-sm-5">
+            <label for="source-{{$index}}" translate>admin.webhooks.source</label>
+            <input class="form-control" id="source-{{$index}}" ng-model="field.source" required placeholder="doc.fields.result">
+          </div>
+          <div class="form-group col-sm-5">
+            <label for="target-{{$index}}" translate>admin.webhooks.target</label>
+            <input class="form-control" id="target-{{$index}}" ng-model="field.target" required placeholder="result">
+          </div>
+          <div class="col-sm-2">
+            <button class="btn btn-link" type="button" ng-disabled="draft.fields.length === 1"
+                    ng-click="draft.fields.splice($index, 1)" translate>Delete</button>
+          </div>
+        </div>
+        <button type="button" class="btn btn-default" ng-click="draft.fields.push({})" translate>admin.webhooks.add</button>
+        <div class="checkbox" ng-if="!status.enabled">
+          <label>
+            <input type="checkbox" ng-model="draft.enableOutbound" required>
+            <span translate>admin.webhooks.enable</span>
+          </label>
+        </div>
+        <div class="form-actions">
+          <button class="btn btn-primary" type="submit" ng-disabled="webhookForm.$invalid || saving" translate>save</button>
+        </div>
+      </fieldset>
+    </form>
+  </div>
+</section>

@@ -57,6 +57,7 @@ require('./controllers/images-partners');
 require('./controllers/images-tabs-icons');
 require('./controllers/import-translation');
 require('./controllers/message-queue');
+require('./controllers/webhooks');
 require('./controllers/sms-forms');
 require('./controllers/sms-settings');
 require('./controllers/sms-test');
@@ -294,6 +295,11 @@ angular.module('adminApp').config(function(
           templateUrl: 'templates/export_feedback.html'
         }
       }
+    })
+    .state('webhooks', {
+      url: '/webhooks',
+      controller: 'WebhooksCtrl',
+      templateUrl: 'templates/webhooks.html'
     })
     .state('forms', {
       url: '/forms',

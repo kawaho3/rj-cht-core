@@ -54,6 +54,15 @@ module.exports = {
     return module.exports.handleAuthErrors(req, res, next);
   },
 
+  checkKpiView: (req, res, next) => {
+    const { design, view } = req.params;
+    if (design === 'medic-client' && ['follow_up_kpis', 'follow_up_outcomes'].includes(view) &&
+        !auth.hasAllPermissions(req.userCtx, ['can_view_analytics', 'can_view_kpi_dashboard'])) {
+      return serverUtils.error({ code: 403, reason: 'KPI dashboard access denied' }, req, res);
+    }
+    next();
+  },
+
   // blocks offline users not-authorized requests
   offlineUserFirewall: (req, res, next) => {
     if (req.userCtx && !auth.isOnlineOnly(req.userCtx) && !req.authorized) {

@@ -19,7 +19,7 @@ Use HTTPS or localhost for Web Crypto. Create two synthetic offline CHW accounts
 node scripts/ci/verify-field-sync.js
 ```
 
-The script is restricted to loopback port 8080. It exercises authenticated control requests and SSE, checks account isolation and reports p95 and throughput for 512 receipt reads at concurrency 16. It does not run the webapp or load-test clinical replication. The standalone performance target is p95 below 180 ms and 500 control operations per second per API pod within 1.2 GB. Evaluate those limits on the target infrastructure.
+The script is restricted to loopback port 8080. It exercises authenticated control requests and SSE, checks account isolation and compares all 512 receipt reads at concurrency 16 with the original signed result. It fails if p95 reaches 180 ms or throughput falls below 500 reads per second. The Compose test also checks the API container's peak memory against 1.2 GB using Linux cgroup counters. These checks cover repeated reads of one receipt. Evaluate mixed operations, clinical replication and capacity on the target infrastructure separately.
 
 ## Reproduce the automated checks
 

@@ -41,3 +41,16 @@ curl -fsS --retry 20 --retry-all-errors --retry-delay 2 --max-time 10 "$base/api
 create_worker "$RJ_FIELD_SYNC_USER" "$RJ_FIELD_SYNC_PASSWORD"
 create_worker "$RJ_OTHER_USER" "$RJ_OTHER_PASSWORD"
 node scripts/ci/verify-field-sync.js
+
+# Include API startup and the entire receipt workload in the container high-water mark.
+peak=$(compose exec -T api sh -ec '
+  if [ -r /sys/fs/cgroup/memory.peak ]; then
+    cat /sys/fs/cgroup/memory.peak
+  else
+    cat /sys/fs/cgroup/memory/memory.max_usage_in_bytes
+  fi')
+echo "Peak API container memory in bytes: $peak"
+if [[ ! "$peak" =~ ^[0-9]+$ ]] || (( peak <= 0 || peak > 1200000000 )); then
+  echo "Expected a measured API container peak within 1.2 GB" >&2
+  exit 1
+fi

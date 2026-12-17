@@ -3,8 +3,9 @@ name: zizmor
 on:
   push:
     branches:
-      - master
+      - main
   pull_request:
+  merge_group:
   schedule:
     - cron: '0 6 * * 0'  # Every Sunday at 06:00 UTC
 
@@ -27,16 +28,18 @@ jobs:
           persist-credentials: false
 
       - name: Run zizmor (offline — PR)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         uses: zizmorcore/zizmor-action@b1d7e1fb5de872772f31590499237e7cce841e8e  # v0.5.3
         with:
           online-audits: false
+          advanced-security: false
+          min-severity: medium
           config: .github/zizmor.yml
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run zizmor (online — push/schedule)
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' || github.event_name == 'schedule'
         uses: zizmorcore/zizmor-action@b1d7e1fb5de872772f31590499237e7cce841e8e  # v0.5.3
         with:
           config: .github/zizmor.yml

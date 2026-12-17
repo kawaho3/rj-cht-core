@@ -1,6 +1,6 @@
 const baseConfig = require('../../wdio.conf.js');
 const utils = require('@utils');
-const { PerformanceReporter, export: exportPerformance } = require('@utils/performance');
+const { PerformanceReporter, prepare, export: exportPerformance } = require('@utils/performance');
 const { generate: generateData } = require('./generate-dataset.js');
 
 const prepData = async () => {
@@ -33,7 +33,7 @@ exports.config = {
   ...baseConfig.config,
   onPrepare: async () => {
     await baseConfig.config.onPrepare();
-
+    prepare();
     await prepData();
   },
 

@@ -34,6 +34,17 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Parse CouchDB function expressions in the analysis checkout
+        if: matrix.language == 'javascript-typescript'
+        run: |
+          set -euo pipefail
+          # CouchDB expects anonymous functions, which are invalid as top-level JS statements.
+          # Add expression context for the scanner without executing code or shifting lines.
+          git ls-files -z -- 'ddocs/*.js' | while IFS= read -r -d '' file; do
+            [[ -f "$file" && ! -L "$file" ]]
+            sed -i '1s/^/module.exports = /' "$file"
+            node --check "$file"
+          done
       - uses: github/codeql-action/init@68bde559dea0fdcac2102bfdf6230c5f70eb485e # v4.35.4
         with:
           languages: ${{ matrix.language }}
@@ -72,7 +83,8 @@ jobs:
                       name = urllib.parse.unquote(urllib.parse.urlparse(uri).path)
                       name = os.path.relpath(name) if os.path.isabs(name) else name.removeprefix('./')
                       if name in changed or os.environ['GITHUB_EVENT_NAME'] == 'schedule':
-                          blocked.add((rule['id'], name))
+                          line = loc['physicalLocation'].get('region', {}).get('startLine', 0)
+                          blocked.add((rule['id'], name, line))
           if blocked:
               raise SystemExit('High severity CodeQL findings ' + repr(sorted(blocked)))
           PY

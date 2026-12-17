@@ -11,8 +11,26 @@ const fields = ['Tested commit', 'Verification command', 'Observed result', 'Fai
 const rows = ['Normal use and saved or exported data', 'Denied, invalid or missing input',
   'Retry, interruption or recovery'];
 
+// Evidence must be visible. Never join fragments across hidden HTML comments.
+const visibleText = body => {
+  let hidden = false;
+  let result = '';
+  for (const line of body.split(/\r?\n/)) {
+    if (line.includes('<!--')) {
+      hidden = true;
+    }
+    if (!hidden) {
+      result += line + '\n';
+    }
+    if (line.includes('-->')) {
+      hidden = false;
+    }
+  }
+  return result;
+};
+
 const evidence = ({ body, head, title }, template) => {
-  const text = (body || '').replace(/<!--[\s\S]*?-->/g, '').replaceAll('\r', '');
+  const text = visibleText(body || '');
   const errors = [];
   if (!/\b(?:refs?|fixes|resolves|closes)\s+#\d+\b/i.test(text) ||
     /\b(?:clos(?:e[sd]?)|fix(?:es|ed)?|resolv(?:e[sd]?))\s+(?:kawaho3\/rj-cht-core)?#(?:1|20|28)\b/i
@@ -52,6 +70,21 @@ const analyze = (path, text) => {
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const cases = [];
   const errors = source.parseDiagnostics.map(d => String(d.messageText));
+  // Resolve a uniquely named local helper only inside its lexical scope.
+  // A helper name alone, an unrelated callback or a recursive call cannot count as proof.
+  const helpers = new Map();
+  const findHelpers = node => {
+    const value = ts.isVariableDeclaration(node) ? node.initializer : node;
+    if (node.name && value?.body && (ts.isArrowFunction(value) || ts.isFunctionExpression(value) ||
+      ts.isFunctionDeclaration(value))) {
+      const key = node.name.getText();
+      const scope = ts.findAncestor(node, n => ts.isBlock(n) || ts.isSourceFile(n));
+      helpers.set(key, helpers.has(key) ? null : { body: value.body, scope });
+    }
+    ts.forEachChild(node, findHelpers);
+  };
+  findHelpers(source);
+  const visiting = new Set();
   const visit = (node, active) => {
     if (ts.isCallExpression(node)) {
       const name = node.expression.getText().replace(/\s+/g, '');
@@ -72,16 +105,30 @@ const analyze = (path, text) => {
           }
         }
       }
-      if (active && /^(?:expect(?:Async)?|assert(?:\.\w+)?|sinon\.assert\.\w+)$/.test(name)) {
+      const helper = helpers.get(name);
+      if (active && helper && !visiting.has(helper) && ts.findAncestor(node, n => n === helper.scope)) {
+        visiting.add(helper);
+        visit(helper.body, active);
+        visiting.delete(helper);
+      }
+      const assertionName = name.replace(/^chai\./, '');
+      if (active && /^(?:expect(?:Async)?|assert(?:\.\w+)?|sinon\.assert\.\w+)$/.test(assertionName)) {
         active.total++;
-        const assertion = node.parent.parent?.getText() || '';
+        let chain = node;
+        while (ts.isPropertyAccessExpression(chain.parent) || ts.isCallExpression(chain.parent)) {
+          chain = chain.parent;
+        }
+        const assertion = chain.getText().slice(node.getText().length);
+        if (assertionName.startsWith('expect') && !assertion) {
+          errors.push('missing expectation matcher');
+        }
         if (/equal|strictEqual|deepEqual|throws|rejects|match|toBe\(|toHaveBeenCalledWith|calledWith/i
-          .test(name === 'expect' ? assertion : name)) {
+          .test(assertionName.startsWith('expect') ? assertion : assertionName)) {
           active.precise++;
         }
         const actual = args[0]?.getText();
         if (actual === 'true' || (args.length > 1 && actual === args[1].getText()) ||
-          (name === 'expect' && args.length && ts.isLiteralExpression(args[0]))) {
+          (assertionName === 'expect' && args.length && ts.isLiteralExpression(args[0]))) {
           errors.push('constant or self-comparison assertion');
         }
       }
@@ -115,7 +162,7 @@ const inspectTests = (path, before, after) => {
     }
   }
   for (const test of remaining) {
-    if (!test.total && !/wdio-spec|integration\//.test(path)) {
+    if (!test.total && !path.includes('wdio-spec') && !path.includes('integration/')) {
       errors.push('new test needs an explicit assertion ' + test.title);
     }
   }
@@ -144,7 +191,9 @@ const inspectWorkflow = (before, after) => {
     }
     for (const step of job.steps || []) {
       const retained = updated.steps?.some(s => {
-        const required = s.if === step.if && s['continue-on-error'] === step['continue-on-error'];
+        const required = s.if === step.if && s['continue-on-error'] === step['continue-on-error'] &&
+          s.shell === step.shell && s['working-directory'] === step['working-directory'] &&
+          Object.entries(step.with || {}).every(([key, value]) => same(s.with?.[key], value));
         return required && (step.uses ? s.uses?.split('@')[0] === step.uses.split('@')[0] : s.run === step.run);
       });
       if (!retained) {
@@ -161,16 +210,17 @@ const inspect = (path, before, after, added) => {
   const test = /(?:^|\/)(?:tests?\/.*|[^/]+[.-](?:spec|test))\.[cm]?[jt]sx?$/.test(path);
   const workflow = ['build', 'ci-standalone-verify', 'feature-quality', 'conventional-commits', 'codeql', 'zizmor']
     .some(name => path === '.github/workflows/' + name + '.yml');
-  if (before && !after && (test || workflow || /^scripts\/ci\/|^\.github\/rulesets\//.test(path))) {
+  const ciScript = path.startsWith('scripts/ci/');
+  if (before && !after && (test || workflow || ciScript || path.startsWith('.github/rulesets/'))) {
     return ['removed protected file'];
   }
   if (test) {
     errors.push(...inspectTests(path, before, after));
   }
-  if (workflow && 'merge_group' in (parse(before)?.on || {})) {
+  if (workflow && (path.endsWith('ci-standalone-verify.yml') || 'merge_group' in (parse(before)?.on || {}))) {
     errors.push(...inspectWorkflow(before, after));
   }
-  if (/nyc\.config\.js$|karma-unit.*\.conf\.js$|\.mocharc.*\.js$/.test(path)) {
+  if (/^(?:nyc\.config|karma-unit.*\.conf|\.mocharc.*)\.js$/.test(path.split('/').at(-1))) {
     for (const key of ['lines', 'branches', 'statements', 'functions']) {
       const pattern = new RegExp('\\b' + key + ':\\s*(\\d+(?:\\.\\d+)?)', 'g');
       const previous = [...before.matchAll(pattern)];
@@ -179,23 +229,34 @@ const inspect = (path, before, after, added) => {
         errors.push('reduced ' + key + ' coverage');
       }
     }
-    for (const flag of ['checkCoverage', 'failZero', 'forbidOnly', 'forbidPending', 'failOnSkippedTests']) {
+    const flags = ['checkCoverage', 'failZero', 'forbidOnly', 'forbidPending', 'failOnSkippedTests',
+      'failOnEmptyTestSuite'];
+    for (const flag of flags) {
       const enabled = new RegExp(flag + ':\\s*true');
       if (enabled.test(before) && !enabled.test(after)) {
         errors.push('disabled ' + flag);
       }
     }
+    if (/reporters:\s*\[[^\]]*['"]coverage['"]/.test(before) &&
+      !/reporters:\s*\[[^\]]*['"]coverage['"]/.test(after)) {
+      errors.push('removed coverage reporting');
+    }
+    if (/\b(?:exclude|skipFilesWithNoCoverage|codeCoverageExclude)\s*:/.test(added)) {
+      errors.push('changed coverage exclusions');
+    }
   }
   if (path === 'package.json') {
     const scripts = JSON.parse(after).scripts;
     for (const [key, value] of Object.entries(JSON.parse(before).scripts)) {
-      if (/^(check:|test|unit|ci-|lint|wdio|integration|build)/.test(key) && !scripts[key]?.includes(value)) {
+      if (/^(check:|test|unit|ci-|lint|wdio|integration|build)/.test(key) &&
+        scripts[key] !== value && !scripts[key]?.startsWith(value + ' && ')) {
         errors.push('removed or replaced verification command ' + key);
       }
     }
   }
-  if (/^scripts\/ci\/|^\.github\/workflows\/|^package\.json$/.test(path) &&
-    /^\s*(?:continue-on-error:\s*true|set \+e|if:\s*(?:\$\{\{\s*)?false)|\|\|\s*(?:true|:|exit 0)\s*$/m.test(added)) {
+  const disabled = /^\s*(?:continue-on-error:\s*true|set \+e|if:\s*(?:\$\{\{\s*)?false)/m.test(added);
+  const ignored = /\|\|\s*(?:true|:|exit 0)\s*$/m.test(added);
+  if ((ciScript || path.startsWith('.github/workflows/') || path === 'package.json') && (disabled || ignored)) {
     errors.push('suppressed CI failure');
   }
   if (/\.[cm]?[jt]sx?$/.test(path) && /(?:\/\/|\/\*)\s*(?:eslint-disable|@ts-(?:ignore|nocheck)|(?:istanbul|c8) ignore)/

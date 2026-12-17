@@ -116,9 +116,24 @@ test('coverage reductions, disabled empty-suite protection, suppressed commands 
   }
   const check = (file, old, current) => inspect(file, old, current, current).length;
   assert.ok(check('tests/integration/.mocharc-base.js', 'failZero: true', 'failZero: false'));
+  assert.ok(check('admin/tests/karma-unit.conf.js', 'failOnEmptyTestSuite: true', 'failOnEmptyTestSuite: false'));
+  assert.ok(check('webapp/tests/karma/karma-unit.base.conf.js', "reporters: ['coverage']", 'reporters: []'));
+  assert.ok(check('package.json', '{"scripts":{"test":"mocha"}}', '{"scripts":{"test":"echo mocha"}}'));
   assert.ok(check('scripts/ci/check.sh', 'npm test', 'npm test || true'));
   assert.ok(check('api/src/thing.js', '', "throw new Error('not implemented')"));
   assert.ok(check('api/src/thing.js', '', 'try { save(); } catch (err) {}'));
+});
+
+test('field sync helpers count only when the reachable function verifies the failed pull', () => {
+  const file = 'webapp/tests/karma/ts/services/replication.service.spec.ts';
+  const helper = 'const rejectPull = async msg => { chai.expect((await pull()).message).to.equal(msg); };';
+  const call = "it('rejects a partial download', async () => { await rejectPull('incomplete'); });";
+  const good = helper + call;
+  assert.deepEqual(inspect(file, '', good, good), []);
+  for (const bad of ['const rejectPull = async msg => {};', 'const rejectPull = () => rejectPull();',
+    'const rejectPull = async () => { chai.expect(await pull()); };', helper.replace('.equal(msg)', '.exist')]) {
+    assert.ok(inspect(file, good, bad + call, bad).length);
+  }
 });
 
 const example = () => ({

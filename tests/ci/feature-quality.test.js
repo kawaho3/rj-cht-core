@@ -44,6 +44,18 @@ test('every main PR and merge group runs the gate without path filters or tolera
   assert.equal(rule.strict_required_status_checks_policy, true);
 });
 
+test('k3d uses a non-privileged HTTPS port for the load balancer and test client', () => {
+  const k3d = workflow('build').jobs['tests-k3d'];
+  const port = k3d.env?.NGINX_HTTPS_PORT;
+  assert.match(port || '', /^\d+$/);
+  assert.ok(Number(port) > 1023 && Number(port) <= 65535);
+  const client = spawnSync(process.execPath, ['-p', 'require("./tests/constants").BASE_URL'], {
+    env: { NGINX_HTTPS_PORT: port }, encoding: 'utf8',
+  });
+  assert.equal(client.status, 0);
+  assert.equal(client.stdout.trim(), 'https://localhost:' + port);
+});
+
 test('the wider build gate keeps its mandatory jobs and desktop and mobile matrix once installed', () => {
   const build = workflow('build').jobs;
   const standalone = workflow('ci-standalone-verify').jobs;

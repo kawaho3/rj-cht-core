@@ -117,6 +117,9 @@ jobs:
     name: ${{ matrix.cmd }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # The runner can already be serving HTTPS on 443. k3d and tests/constants.js share this mapping.
+      NGINX_HTTPS_PORT: '18443'
     strategy:
       fail-fast: false
       matrix:

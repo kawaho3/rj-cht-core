@@ -83,7 +83,7 @@ Run the focused suite from the repository root with the locked dependencies inst
 UNIT_TEST_ENV=1 ./node_modules/.bin/mocha --fail-zero --forbid-only --forbid-pending api/tests/mocha/controllers/dedicated-zone.spec.js
 ```
 
-The [Dedicated archive workflow](../../.github/workflows/dedicated-zone.yml) creates a disposable stack, independent TLS identities, an ephemeral signing key and a fresh test session. It rejects a one-byte change and checks 100 uploads and their replays against the REST receipts and stored files. It measures fresh upload turnaround for a 74,536-byte fixture. The fixture uses random bytes in an MLS-shaped envelope. These checks cover transport, storage, replay and receipt validation. The deployment owner must separately verify R08 encryption, private infrastructure, retention and recovery.
+The [Feature regression checks workflow](../../.github/workflows/feature-quality.yml) creates a disposable stack, independent TLS identities, an ephemeral signing key and a fresh test session. It rejects a one-byte change and checks 100 uploads and their replays against the REST receipts and stored files. It restarts the API and compares the saved receipt and replay with the original before checking all 100 digests. The controller suite also rebuilds a service from a synthetic ledger snapshot, rejects missing and corrupt files and replays the restored file without a new write. It measures fresh upload turnaround for a 74,536-byte fixture. The fixture uses random bytes in an MLS-shaped envelope. These checks cover transport, storage, replay and receipt validation. The deployment owner must separately verify R08 encryption, private infrastructure, retention and recovery.
 
 ## Private infrastructure
 

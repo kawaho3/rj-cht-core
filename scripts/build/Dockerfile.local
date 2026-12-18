@@ -16,6 +16,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV NODE_ENV=development HUSKY=0 \
     NODE_OPTIONS=--max-old-space-size=6144 NG_CLI_ANALYTICS=false NG_BUILD_MAX_WORKERS=3
 
+ARG CHT_CONFIG_PACK=default
+
 # The Dockerfile-specific ignore file excludes host dependencies, outputs, and secrets.
 COPY . .
 # Browser drivers and linters are test tools. Run the root/workspace lifecycle

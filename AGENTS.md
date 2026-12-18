@@ -1,5 +1,18 @@
 # AGENTS.md — CHT Core Quick Reference
 
+<!-- verification-standard:start -->
+## Mandatory feature verification
+
+Read the [Mandatory Feature Implementation, Testing & Verification Guide](docs/feature-verification.md) and its [permanent issue #28](https://github.com/kawaho3/rj-cht-core/issues/28) before implementation. The same rules apply to AI agents and people.
+
+1. Map every acceptance criterion to a real outcome, a negative case and evidence. Trace permissions, data storage and affected services. Review prior failures and current main.
+2. Prove the old behavior fails. Test the fix in isolation, with neighboring tests and through the real entry point. Verify saved data, side effects and rollback. Use the feature-specific matrix for browser, contract, concurrency, security, performance and deployment risks.
+3. Run the [pre-PR checklist](scripts/ci/PR_CHECKLIST.md). Preserve existing tests, assertions, thresholds and scanners. Keep secrets and patient records out of fixtures, reports and logs.
+4. Fill in the [PR template](.github/PULL_REQUEST_TEMPLATE.md) for the tested head SHA. Record actual results, failures, unresolved evidence and owners. An independent reviewer repeats the highest-risk case. Keep incomplete work open even when automated checks pass.
+<!-- verification-standard:end -->
+
+Before implementing a feature, read [tracker #1](https://github.com/kawaho3/rj-cht-core/issues/1), the feature issue, existing PRs and their failure logs. Continue on an existing branch when it already covers the task. Preserve prior fixes. Add a test for each new failure and show how the test fails before the fix. Use [the PR checklist](scripts/ci/PR_CHECKLIST.md) before opening or updating a PR.
+
 ## MCP Servers
 
 AI agents should query these MCP servers for detailed project information:
@@ -137,7 +150,7 @@ For full testing guide, query the CHT Docs MCP or see https://docs.communityheal
 
 ## Static Analysis
 
-ESLint (flat config at `eslint.config.js`) and SonarCloud both gate PRs. Run `npm run lint` before every commit.
+Run `npm run lint` before every commit. It runs ESLint, link checks and ShellCheck.
 
 For details, query the CHT Docs MCP or see https://docs.communityhealthtoolkit.org/community/contributing/code/static-analysis/
 
@@ -156,20 +169,16 @@ The parenthetical must contain the issue number, not a component name.
 
 ### Branching
 
-- Branch off `master`; open PRs against `master`
+- Branch off `main` and open PRs against `main`
 - Branch naming: `<issue-number>-short-description`
 
 ---
 
 ## CI
 
-GitHub Actions runs on Node 22.15. The main CI pipeline runs:
+Match CI with Node 22.23.4 and npm 10.9.x. Prepare fixtures, run `npm run check:pr`, `npm run test:regressions`, lint, translations, the affected suites and production build. Use synthetic records and fake provider responses. Check persisted fields and exports, including access after a session change.
 
-1. `npm run lint`
-2. `npm run unit`
-3. `npm run integration-api`
-
-E2e and full integration tests run on separate CI jobs (require Docker image builds).
+Check **PR quality gate**, **Feature quality gate**, **Review integrity**, **Security quality gate** and **zizmor**. Do not weaken a check or change a workflow to avoid testing a defect. Record the before and after commands and results. Link finished standalone work with `Closes #N`. Use `Refs #N` for the guide or a master tracker. Never close #1, #20 or #28 from a feature PR.
 
 ---
 

@@ -1,5 +1,6 @@
 const commonPage = require('@page-objects/default/common/common.wdio.page');
 const loginPage = require('@page-objects/default/login/login.wdio.page');
+const reportsPage = require('@page-objects/default/reports/reports.wdio.page');
 
 describe('Hamburger Menu tests', () => {
   before(async () => {
@@ -8,6 +9,7 @@ describe('Hamburger Menu tests', () => {
 
   afterEach(async () => {
     await commonPage.goToReports();
+    await reportsPage.leftPanelSelectors.reportList().waitForDisplayed();
   });
 
   it('should open About', async () => {

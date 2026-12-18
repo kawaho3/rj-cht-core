@@ -1,0 +1,54 @@
+.report-pdf-document {
+  display: none;
+}
+
+@media print {
+  body.report-pdf-printing > :not(.report-pdf-document) {
+    display: none !important;
+  }
+
+  body.report-pdf-printing {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .report-pdf-document {
+    display: block;
+    margin: 0.5cm;
+    color: #111;
+    font: 11pt/1.45 sans-serif;
+    overflow-wrap: anywhere;
+  }
+
+  .report-pdf-document header {
+    padding-bottom: 0.5em;
+    border-bottom: 1px solid #777;
+    break-inside: avoid;
+  }
+
+  .report-pdf-document header img {
+    max-width: 5cm;
+    max-height: 1.7cm;
+  }
+
+  .report-pdf-document dl > div {
+    margin-block: 0.6em;
+    break-inside: avoid;
+  }
+
+  .report-pdf-document dt {
+    font-weight: 600;
+  }
+
+  .report-pdf-document dd {
+    margin: 0;
+    white-space: pre-wrap;
+  }
+
+  .report-pdf-document dd img {
+    max-width: 100%;
+    max-height: 9cm;
+    object-fit: contain;
+  }
+}

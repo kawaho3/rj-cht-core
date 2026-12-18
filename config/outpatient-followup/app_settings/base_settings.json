@@ -1,0 +1,43 @@
+{
+  "languages": ["en"],
+  "locale": "en",
+  "roles": {
+    "outpatient_coordinator": {
+      "name": "outpatient.coordinator",
+      "offline": true
+    }
+  },
+  "permissions": {
+    "can_create_records": ["outpatient_coordinator"],
+    "can_edit": ["outpatient_coordinator"],
+    "can_view_contacts": ["outpatient_coordinator"],
+    "can_view_contacts_tab": ["outpatient_coordinator"],
+    "can_view_reports": ["outpatient_coordinator"],
+    "can_view_reports_tab": ["outpatient_coordinator"],
+    "can_view_tasks": ["outpatient_coordinator"],
+    "can_view_tasks_tab": ["outpatient_coordinator"]
+  },
+  "contact_types": [
+    {
+      "id": "clinic",
+      "name_key": "contact.type.clinic",
+      "group_key": "contact.type.clinic.plural",
+      "create_key": "contact.type.clinic.new",
+      "edit_key": "contact.type.place.edit",
+      "icon": "medic-clinic"
+    },
+    {
+      "id": "person",
+      "name_key": "contact.type.person",
+      "group_key": "contact.type.person.plural",
+      "create_key": "contact.type.person.new",
+      "edit_key": "contact.type.person.edit",
+      "parents": ["clinic"],
+      "icon": "medic-person",
+      "person": true
+    }
+  ],
+  "transitions": {
+    "generate_patient_id_on_people": true
+  }
+}

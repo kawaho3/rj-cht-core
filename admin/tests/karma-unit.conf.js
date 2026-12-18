@@ -5,6 +5,8 @@ module.exports = function(config) {
     basePath: '../',
     frameworks: ['mocha'],
     reporters: ['spec'],
+    failOnSkippedTests: true,
+    failOnEmptyTestSuite: true,
     autoWatch: true,
     singleRun: false,
     colors: true,

@@ -1,0 +1,124 @@
+name: Feature regression checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HUSKY: "0"
+  NG_CLI_ANALYTICS: "false"
+  NG_BUILD_MAX_WORKERS: "3"
+  NODE_OPTIONS: --max-old-space-size=6144
+
+jobs:
+  policy:
+    name: Check feature coverage and workflow wiring
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      instances: ${{ steps.plan.outputs.instances }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 22.23.4
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test tests/ci/feature-quality.test.js
+      - id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: node scripts/ci/feature-policy.js
+
+  server:
+    name: Isolated feature tests and shared controller state
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          lfs: true
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 22.23.4
+      - run: npm ci --no-audit --no-fund
+      - name: Prepare design documents and disposable outpatient fixtures
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          VERSION="$(node -p 'require("./package.json").version')-rj-ci" npm run build-ddocs
+          CHT_CONFIG_PACK=outpatient-followup ./scripts/build/build-config.sh
+      - run: node scripts/ci/run-features.js server
+        env:
+          COUCH_URL: http://admin:pass@localhost:5984/medic-test
+
+  browser:
+    name: Admin, webapp, voice forms and installed device tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          lfs: true
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 22.23.4
+      - run: npm ci --no-audit --no-fund
+      - name: Build browser fixtures
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          VERSION="$(node -p 'require("./package.json").version')-rj-ci" ./scripts/build/build-prepare.sh
+      - run: node scripts/ci/run-features.js browser
+
+  instances:
+    needs: policy
+    name: Fresh instance (${{ matrix.feature }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: ${{ fromJSON(needs.policy.outputs.instances) }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          lfs: true
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 22.23.4
+      - name: Exercise a disposable stack with synthetic records
+        env:
+          FEATURE: ${{ matrix.feature }}
+        run: node scripts/ci/run-features.js instance "$FEATURE"
+
+  gate:
+    name: Feature quality gate
+    if: always()
+    needs: [policy, server, browser, instances]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 22.23.4
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: node scripts/ci/run-features.js gate

@@ -38,6 +38,7 @@ const executeIfSendable = task => ({
 
 const tasks = {
   dueTasks: executeIfSendable(transitionsLib.dueTasks),
+  followupRecall: { execute: () => transitionsLib.followupRecall.execute(sendable) },
   reminders: require('./reminders'),
   replications: require('./replications'),
   outbound: require('./outbound'),

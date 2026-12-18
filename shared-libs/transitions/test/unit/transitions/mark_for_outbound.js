@@ -1,4 +1,5 @@
 const sinon = require('sinon');
+const { rejects } = require('node:assert/strict');
 const assert = require('chai').assert;
 const config = require('../../../src/config');
 const logger = require('@medic/logger');
@@ -55,7 +56,7 @@ describe('mark for outbound', () => {
       config.get.returns(configDoc);
       outbound.send.resolves(true);
       db.sentinel.put.resolves(true);
-      db.sentinel.get.resolves({});
+      db.sentinel.get.resolves({ queue: ['test-push-2'] });
 
       return markForOutbound
         .onMatch(change)
@@ -123,6 +124,39 @@ describe('mark for outbound', () => {
         });
     });
 
+    it('changes the pending queue only when an edit adds a new failed destination', async () => {
+      change.doc = { _id: 'report', type: 'data_record', form: 'test' };
+      config.get.returns({ test: { relevant_to: 'true' }, test2: { relevant_to: 'doc.secondTime' } });
+      outbound.send.rejects(new Error('unavailable'));
+      const existing = { _id: 'task:outbound:report', _rev: '1-a', created: 123, doc_id: 'report', queue: ['test'] };
+      db.sentinel.get.resolves(existing);
+      db.sentinel.put.resolves({ ok: true, rev: '2-b' });
+
+      await markForOutbound.onMatch(change);
+      sinon.assert.notCalled(db.sentinel.put);
+      change.doc.secondTime = true;
+      await markForOutbound.onMatch(change);
+      const expanded = { ...existing, queue: ['test', 'test2'] };
+      sinon.assert.calledOnceWithExactly(db.sentinel.put, expanded);
+      db.sentinel.get.resolves({ ...expanded, _rev: '2-b' });
+      await markForOutbound.onMatch(change);
+      sinon.assert.calledOnce(db.sentinel.put);
+      assert.deepEqual(outbound.send.args.map(args => args[1]), ['test', 'test', 'test2', 'test', 'test2']);
+    });
+
+    it('adds a failed webhook to the existing queue once and ignores unrelated forms', async () => {
+      const webhook = { form: 'visit', destination: { type: 'webhook' } };
+      change.doc = { type: 'data_record', form: 'visit', _id: 'report' };
+      config.get.returns({ first: webhook, second: webhook, unrelated: { ...webhook, form: 'other' } });
+      db.sentinel.get.resolves({ _id: 'task:outbound:report', _rev: '1-a', queue: ['first'] });
+      outbound.send.rejects();
+      await markForOutbound.onMatch(change);
+      assert.deepEqual(outbound.send.args.map(args => args[1]), ['first', 'second']);
+      sinon.assert.calledOnceWithExactly(db.sentinel.put, {
+        _id: 'task:outbound:report', _rev: '1-a', queue: ['first', 'second']
+      });
+    });
+
     it('returns false when no relevant configs exist', () => {
       const configDoc = {
         'test-push-1': {
@@ -150,6 +184,52 @@ describe('mark for outbound', () => {
           assert.equal(result, false);
           assert.equal(outbound.send.callCount, 0);
         });
+    });
+
+    it('retains an existing destination and queues a failed WhatsApp destination exactly once', async () => {
+      change.doc = { _id: 'report', type: 'data_record', form: 'visit' };
+      const wa = { relevant_to: `doc.form === 'visit'`, destination: { adapter: 'whatsapp-cloud' } };
+      config.get.returns({ wa });
+      outbound.send.rejects(new Error('provider unavailable'));
+      const task = { _id: 'task:outbound:report', _rev: '1-a', doc_id: 'report', queue: ['existing'] };
+      db.sentinel.get.onFirstCall().resolves(task);
+      db.sentinel.get.onSecondCall().resolves({ ...task, _rev: '2-b', queue: ['existing', 'wa'] });
+      db.sentinel.put.resolves({ rev: '2-b' });
+
+      await markForOutbound.onMatch(change);
+      await markForOutbound.onMatch(change);
+
+      sinon.assert.calledTwice(outbound.send);
+      sinon.assert.calledOnceWithExactly(db.sentinel.put, { ...task, queue: ['existing', 'wa'] });
+    });
+
+    it('re-reads a conflicting queue without resending or restoring a cleared destination', async () => {
+      change.doc._id = 'report';
+      config.get.returns({ wa: { relevant_to: 'true', destination: { adapter: 'whatsapp-cloud' } } });
+      outbound.send.rejects();
+      const task = { _id: 'task:outbound:report', _rev: '1-a', queue: ['cleared'] };
+      const latest = { ...task, _rev: '2-b', queue: ['new'] };
+      db.sentinel.get.onFirstCall().resolves(task);
+      db.sentinel.get.onSecondCall().resolves(latest);
+      db.sentinel.put.onFirstCall().rejects({ status: 409 });
+      db.sentinel.put.onSecondCall().resolves({ rev: '3-c' });
+
+      await markForOutbound.onMatch(change);
+
+      sinon.assert.calledOnce(outbound.send);
+      sinon.assert.calledTwice(db.sentinel.put);
+      assert.deepEqual(db.sentinel.put.secondCall.args[0], { ...latest, queue: ['new', 'wa'] });
+    });
+
+    it('propagates persistent queue conflicts after bounded retries', async () => {
+      config.get.returns({ wa: { relevant_to: 'true' } });
+      outbound.send.rejects();
+      db.sentinel.get.rejects({ status: 404 });
+      db.sentinel.put.rejects({ status: 409 });
+
+      await rejects(markForOutbound.onMatch(change), { status: 409 });
+      sinon.assert.calledOnce(outbound.send);
+      assert.equal(db.sentinel.put.callCount, 4);
     });
 
     it('saves completed tasks when outbound send succeeds', () => {

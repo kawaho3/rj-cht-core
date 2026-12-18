@@ -2,6 +2,7 @@ const _ = require('lodash');
 const path = require('path');
 
 const db = require('../db');
+const { PermissionError } = require('../errors');
 const resources = require('../resources');
 const { info } = require('@medic/logger');
 const config = require('../config');
@@ -11,6 +12,11 @@ const isObject = obj => obj === Object(obj) && !Array.isArray(obj);
 
 const getDoc = () => db.medic.get(DOC_IDS.SETTINGS);
 
+const outboundSettings = settings => ({
+  destinations: settings.outbound,
+  transition: settings.transitions?.mark_for_outbound,
+});
+
 const doReplace = (target, source) => {
   Object.keys(source).forEach(k => {
     target[k] = source[k];
@@ -19,6 +25,9 @@ const doReplace = (target, source) => {
 
 const doExtend = (target, source) => {
   Object.keys(source).forEach(k => {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') {
+      throw new PermissionError('Invalid settings key');
+    }
     if (isObject(source[k])) {
       // object, recurse
       if (!target[k]) {
@@ -71,9 +80,10 @@ module.exports = {
    * @param replace If true, recursively merges the properties leaving existing
    *                properties not in the input document intact.
    * @param overwrite If true, replace the settings document with input document.
+   * @param canManageOutbound Set explicitly for HTTP callers. Local migrations and first boot are trusted.
    * @returns Boolean whether or not settings doc has been updated
    */
-  update: (body, replace, overwrite) => {
+  update: (body, replace, overwrite, canManageOutbound = true) => {
     const pathToDefaultConfig = path.join(resources.defaultDocsPath, 'settings.doc.json');
     const defaultConfig = require(pathToDefaultConfig);
 
@@ -84,12 +94,11 @@ module.exports = {
         }
         throw err;
       })
-      .then(doc => {
-        if (!doc.settings) {
-          doc.settings = {};
-        }
-
-        const original = JSON.stringify(doc.settings);
+      .then(saved => {
+        // Compare the actual result on the same revision, including implicit removals on overwrite.
+        const previous = saved.settings || {};
+        const original = JSON.stringify(previous);
+        const doc = { ...saved, settings: _.cloneDeep(previous) };
 
         if (overwrite) {
           doc.settings = body;
@@ -97,6 +106,10 @@ module.exports = {
           doReplace(doc.settings, body);
         } else {
           doExtend(doc.settings, body);
+        }
+
+        if (!canManageOutbound && !_.isEqual(outboundSettings(previous), outboundSettings(doc.settings))) {
+          throw new PermissionError('Only database administrators can change outbound delivery settings');
         }
 
         if (doc.settings.permissions) {

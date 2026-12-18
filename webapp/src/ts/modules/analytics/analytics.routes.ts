@@ -10,7 +10,9 @@ import {
 } from '@mm-modules/analytics/analytics-target-aggregates-detail.component';
 import { AnalyticsRouteGuardProvider } from '@mm-modules/analytics/analytics-route.guard.provider';
 import { TrainingCardDeactivationGuardProvider } from 'src/ts/training-card.guard.provider';
-import { AGGREGATE_TARGETS_ID, TARGETS_ID } from '@mm-services/analytics-modules.service';
+import { AGGREGATE_TARGETS_ID, KPI_DASHBOARD_ID, TARGETS_ID } from '@mm-services/analytics-modules.service';
+import { KPI_PERMISSIONS } from '@mm-services/follow-up-kpis.service';
+import { KpiDashboardComponent } from './kpi-dashboard.component';
 
 export const routes:Routes = [
   {
@@ -29,6 +31,13 @@ export const routes:Routes = [
         path: 'targets',
         component: AnalyticsTargetsComponent,
         data: { moduleId: TARGETS_ID },
+        canDeactivate: [ TrainingCardDeactivationGuardProvider ],
+      },
+      {
+        path: KPI_DASHBOARD_ID,
+        component: KpiDashboardComponent,
+        data: { moduleId: KPI_DASHBOARD_ID, permissions: KPI_PERMISSIONS },
+        canActivate: [ AppRouteGuardProvider ],
         canDeactivate: [ TrainingCardDeactivationGuardProvider ],
       },
       {

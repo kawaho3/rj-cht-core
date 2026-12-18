@@ -174,6 +174,31 @@ describe('R39-F02 dedicated zone', () => {
     await expect(upload()).to.be.rejectedWith('ARCHIVE_INTEGRITY');
   });
 
+  it('requires matching stored bytes when replaying a receipt in a restored service', async () => {
+    const committed = await upload();
+    const backup = JSON.stringify([...docs]);
+    const location = path.join(root, 'restored');
+    const restored = await controller.configure('tenant-a', root, location);
+    const zoneAfterRestart = controller.createZone(restored);
+    const savedFile = path.join(restored.vault, committed.id + '.mls');
+    const authorize = () => zoneAfterRestart.authorize({ headers: { cookie: 'a' } });
+    docs = new Map(JSON.parse(backup));
+    const results = [];
+    const replay = () => zoneAfterRestart.service.transfer(
+      authorize, frames({ part: 'open_id', open_id: committed.id }), receipt => results.push(receipt), () => false
+    );
+    await expect(replay()).to.be.rejectedWith(/ENOENT/);
+    expect(results).to.be.empty;
+    await fs.writeFile(savedFile, Buffer.alloc(bytes.length), { mode: 0o600 });
+    await expect(replay()).to.be.rejectedWith('ARCHIVE_INTEGRITY');
+    expect(results).to.be.empty;
+    await fs.copyFile(path.join(config.vault, committed.id + '.mls'), savedFile);
+    await replay();
+    expect(results).to.deep.equal([committed]);
+    expect(JSON.stringify([...docs])).to.equal(backup);
+    expect(db.sentinel.put.callCount).to.equal(2);
+  });
+
   it('keeps the listener and control routes disabled for an unconfigured deployment', async () => {
     sinon.stub(process, 'env').value({ ...process.env, RJ_PHI_TENANT_ID: '' });
     expect(await controller.start()).to.equal(undefined);

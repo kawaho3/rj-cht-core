@@ -54,6 +54,7 @@ const infodoc = require('./controllers/infodoc');
 const impact = require('./controllers/impact');
 const targetController = require('./controllers/target');
 const credentials = require('./controllers/credentials');
+const webhooks = require('./controllers/webhooks');
 const archive = require('./controllers/archive');
 const authorization = require('./middleware/authorization');
 const deprecation = require('./middleware/deprecation');
@@ -67,6 +68,7 @@ const replicationLimitLogController = require('./controllers/replication-limit-l
 const replicationFailureLogController = require('./controllers/replication-failure-log');
 const replicationHealthController = require('./controllers/replication-health');
 const wellKnownController = require('./controllers/well-known');
+const workspaces = require('./controllers/workspaces');
 const connectedUserLog = require('./middleware/connected-user-log').log;
 const getLocale = require('./middleware/locale').getLocale;
 const startupLog = require('./services/setup/startup-log');
@@ -313,6 +315,9 @@ app.all('/medic{/{*any}}', (req, res, next) => {
 
 app.get('/favicon.ico', faviconController.get);
 
+// Authenticate subscription events by signature before forwarding any headers to CouchDB.
+app.use('/api/v1/workspaces', workspaces);
+
 // saves CouchDB _session information as `userCtx` in the `req` object
 app.use(authorization.getUserCtx);
 app.all(adminAppPrefix, (req, res, next) => {
@@ -351,6 +356,9 @@ const ONLINE_ONLY_ENDPOINTS = [
 ONLINE_ONLY_ENDPOINTS.forEach(url => {
   return app.all(routePrefix + url, authorization.handleAuthErrors, authorization.offlineUserFirewall);
 });
+
+// Check dashboard permissions before the generic CouchDB proxy, including POST multi-key queries.
+app.all(`${routePrefix}_design/:design/_view/:view{/{*suffix}}`, authorization.checkKpiView);
 
 // allow anyone to access their session
 app.all('/_session', connectedUserLog, function(req, res) {
@@ -791,6 +799,9 @@ app.putJson(`${appPrefix}update_settings/${environment.ddoc}`, settings.put); //
 app.putJson('/api/v1/settings', settings.put);
 
 app.get('/api/couch-config-attachments', couchConfigController.getAttachments);
+
+app.get('/api/v1/webhooks', authorization.handleAuthErrors, authorization.offlineUserFirewall, webhooks.list);
+app.postJson('/api/v1/webhooks', webhooks.create);
 
 app.put(
   '/api/v1/credentials/:key',

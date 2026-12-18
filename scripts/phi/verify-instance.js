@@ -41,6 +41,15 @@ const run = async () => {
   const { _rev: form_rev } = JSON.parse(form.data);
   const options = { apiCA, ca, key, cert, cookie, origin, address: 'localhost:50051' };
   const file = path.join(dir, 'synthetic.mls');
+  if (process.argv[2] === '--after-restart') {
+    const { request, receipt } = JSON.parse(await read('replay.json'));
+    const saved = await control(apiCA, endpoint + '/' + receipt.id, cookie);
+    assert.equal(saved.status, 200);
+    assert.deepEqual(JSON.parse(saved.data), receipt);
+    assert.deepEqual(await upload(options, request, file), receipt);
+    console.log('Verified the original REST and gRPC receipts after API restart.');
+    return;
+  }
   const bytes = fixture();
   const payload = {
     version: 1, encryption: 'R08_OPENMLS_1', form_id: 'pregnancy', form_rev,
@@ -72,6 +81,10 @@ const run = async () => {
     const saved = await control(apiCA, endpoint + '/' + result.id, cookie);
     assert.equal(saved.status, 200);
     assert.deepEqual(JSON.parse(saved.data), result);
+    if (index === 0) {
+      const replay = JSON.stringify({ request: first, receipt: result });
+      await fs.writeFile(path.join(dir, 'replay.json'), replay, { flag: 'wx', mode: 0o600 });
+    }
     files.add(payload.sha256 + '  ' + result.id + '.mls');
   }
   assert.equal(files.size, times.length);

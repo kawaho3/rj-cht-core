@@ -1,5 +1,14 @@
 # Before a feature PR
 
+Follow the [mandatory guide](../../docs/feature-verification.md) and [issue #28](https://github.com/kawaho3/rj-cht-core/issues/28). The author records the evidence and the reviewer repeats the highest-risk path. A blocked acceptance test keeps the PR open.
+
+- [ ] Trace the complete requirement to the existing architecture, permissions and persisted result.
+- [ ] Reproduce the failure, verify the fix, test invalid input, concurrency and recovery as applicable.
+- [ ] Run required and feature-specific commands on the tested SHA. Review skipped or missing tests, changed assertions, scanner findings and coverage.
+- [ ] Update contracts, user documentation and rollback steps. Verify defaults, existing data, compatibility and real-world behavior.
+- [ ] Fill in every evidence field and table row in the PR template. Use a reason for inapplicable cases. Record external checks and the responsible owner.
+- [ ] Require the current checks and review. After merging verify main and update only the associated issue or feature checkbox.
+
 Developers and AI agents follow [tracker #1](https://github.com/kawaho3/rj-cht-core/issues/1). Read the feature issue, existing branches, reviews and the first failing log. Use the existing PR for follow-up fixes. Write down the expected saved record, visible output and access rules before changing the code.
 
 ## Run from the repository root
@@ -14,6 +23,11 @@ npm ci
 export PATH="$PWD/node_modules/.bin:$PATH"
 ./scripts/build/build-prepare.sh
 npm run check:pr
+base=$(git merge-base HEAD origin/main)
+git diff --check "$base"
+node scripts/ci/review-integrity.js "$base"
+node scripts/ci/feature-policy.js "$base"
+node scripts/ci/dependency-audit.js "$base"
 npm run lint
 npm run lint-translations
 npm run test:regressions
@@ -42,10 +56,12 @@ Only features present in the checkout can run. The regression command checks the
 
 ## GitHub enforcement
 
+The [combined ruleset](../../.github/rulesets/mandatory-quality.json) lists the complete required set. Preserve unrelated requirements. **Review integrity** checks evidence on PR edits and compares the candidate against the base. **Security quality gate** requires scans and dependency checks. **Feature quality gate** includes isolated tests and synthetic installations. The workflow scanner is **zizmor**.
+
 **Build and test** calls **Standalone verification**. The final **PR quality gate** requires success from all eight groups. The Docker integration job runs the API server restart tests on a separate fresh stack to avoid affecting subsequent tests. A failed image build blocks Docker and k3d. Other groups continue and report their own results.
 
 The gate checks the jobs it receives. It cannot prove a test covers the right business rule. Reviewers must still inspect PDF layout, live microphone behavior and real provider delivery where applicable. For example, a successful send followed by a lost receipt can still cause a duplicate on retry. A sandbox check needs a controlled account. The outgoing SMS sandbox, configured Apdex target and published-release upgrades are outside normal PR runs. Visual cases run on their matching viewport.
 
-**Repository admin** — Once the workflow reports the check on GitHub, require **PR quality gate** for `main`. Under **Settings → Rules → Rulesets**, add the check to the existing branch ruleset or import [main-pr-quality.json](../../.github/rulesets/main-pr-quality.json). Verify the target and select GitHub Actions as the expected source if available. Keep other required checks in place. The template requires the branch to be current. Committing it alone does not change repository settings.
+**Repository admin** — Apply the [combined rules](../../.github/rulesets/mandatory-quality.json) on main after all five checks appear. See the [installation and verification instructions](README.md#enforcement-on-main). Committing a template alone does not activate enforcement.
 
 Confirm that a failed check prevents a merge and that success on the latest commit clears that restriction. An unsuccessful check leaves the PR open for correction. If the workflow has not reached a feature branch, update that branch from `main` after the CI PR lands.

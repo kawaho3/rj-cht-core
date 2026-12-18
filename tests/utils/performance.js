@@ -1,9 +1,7 @@
 const performance = require('node:perf_hooks').performance;
-const fs = require('node:fs/promises');
+const budget = require('../../scripts/ci/performance-budget');
 const path = require('node:path');
 const WDIOReporter = require('@wdio/reporter').default;
-
-const tempPerformanceFile = path.resolve(__dirname, '..', 'logs', 'temp-performance.json');
 
 const formatDuration = (ms) => ms && `${Math.round(Number(ms)) / 1000} s`;
 let currentSuite;
@@ -67,7 +65,7 @@ class PerformanceReporter extends WDIOReporter {
     }
   }
 
-  async onSuiteEnd(suite) {
+  onSuiteEnd(suite) {
     if (currentSuite !== suite) {
       return;
     }
@@ -75,14 +73,8 @@ class PerformanceReporter extends WDIOReporter {
     this.write(performanceMeasuresToMarkdownTable(currentSuite.entries));
     this.write('\n\n');
 
-    let previousEntries;
-    try {
-      previousEntries = JSON.parse(await fs.readFile(tempPerformanceFile, { encoding: 'utf-8' }));
-    } catch {
-      previousEntries = [];
-    }
-    previousEntries.push(...currentSuite.entries);
-    await fs.writeFile(tempPerformanceFile, JSON.stringify(previousEntries, null, 2) + '\n');
+    budget.save(process.env.CHT_PERFORMANCE_DIR, currentSuite.entries);
+    currentSuite = undefined;
   }
 }
 
@@ -105,14 +97,17 @@ module.exports = {
     }
 
     entry.end = performance.now();
-    entry.duration = Number.parseInt(entry.end - entry.start, 10);
+    entry.duration = entry.end - entry.start;
 
     console.log(entry.name, formatDuration(entry.duration));
   },
 
   PerformanceReporter,
-  export: async () => {
-    const previousEntries = JSON.parse(await fs.readFile(tempPerformanceFile, { encoding: 'utf-8' }));
+  prepare: () => {
+    process.env.CHT_PERFORMANCE_DIR = budget.start(path.resolve(__dirname, '..', 'logs'));
+  },
+  export: () => {
+    const previousEntries = budget.collect(process.env.CHT_PERFORMANCE_DIR);
     console.log(performanceMeasuresToMarkdownTable(previousEntries));
 
     return previousEntries;

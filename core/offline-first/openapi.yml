@@ -1,0 +1,210 @@
+openapi: 3.0.3
+info:
+  title: RJ CHT Core field sync
+  version: 1.0.0
+  description: |
+    internal.core.v1 for standalone deployments. Sign in as an offline CHT user.
+    GET /api/v1/replication/get-ids supplies field_sync.key and field_sync.payload
+    when enabled. Submit only after verifying the local revisions.
+security:
+  - session: []
+  - basic: []
+paths:
+  /api/v2/rj_cht_core/offline-first-chw-field-sync-hardening:
+    post:
+      operationId: acceptFieldSync
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            $ref: '#/components/schemas/Digest'
+      requestBody:
+        required: true
+        description: Maximum 2048 bytes of uncompressed JSON.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Manifest'
+      responses:
+        '200':
+          $ref: '#/components/responses/Receipt'
+        '202':
+          $ref: '#/components/responses/Receipt'
+        default:
+          $ref: '#/components/responses/Failure'
+  /api/v2/rj_cht_core/offline-first-chw-field-sync-hardening/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: readFieldSync
+      responses:
+        '200':
+          $ref: '#/components/responses/Receipt'
+        default:
+          $ref: '#/components/responses/Failure'
+  /api/v2/rj_cht_core/offline-first-chw-field-sync-hardening/{id}/events:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: streamFieldSync
+      parameters:
+        - in: header
+          name: Last-Event-ID
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 4
+      responses:
+        '200':
+          description: |
+            SSE event com.vitatalent.r39.offline_first_chw_field_sync_hardening.v1
+            with the one-based event index as id and a Progress JSON object as data.
+            On interruption an error event can carry a Failure object.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '204':
+          description: All terminal events already received.
+        default:
+          $ref: '#/components/responses/Failure'
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: AuthSession
+    basic:
+      type: http
+      scheme: basic
+  parameters:
+    Id:
+      in: path
+      name: id
+      required: true
+      schema:
+        $ref: '#/components/schemas/Digest'
+  responses:
+    Receipt:
+      description: Current state. POST includes Location for subsequent reads.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Receipt'
+    Failure:
+      description: |
+        400 invalid request, 401 unauthenticated, 403 unassigned or online,
+        404 inaccessible, 409 key mismatch, 413 oversized, 415 unsupported encoding,
+        500 invalid history or 503 provider temporarily unavailable.
+        A disabled endpoint returns a plain 404.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Failure'
+        text/plain:
+          schema:
+            type: string
+  schemas:
+    Digest:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+    Status:
+      type: string
+      enum: [queued, counts_match, counts_changed, sequence_match, sequence_changed, completed, refresh_required]
+    Manifest:
+      type: object
+      additionalProperties: false
+      required: [version, documents, manifest, sequence, steps]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        documents:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        manifest:
+          $ref: '#/components/schemas/Digest'
+        sequence:
+          $ref: '#/components/schemas/Digest'
+        steps:
+          type: array
+          description: Exactly one of each step. Only checkpoint depends on both counts and sequence.
+          minItems: 3
+          maxItems: 3
+          uniqueItems: true
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, after]
+            properties:
+              id:
+                type: string
+                enum: [counts, sequence, checkpoint]
+              after:
+                type: array
+                maxItems: 2
+                uniqueItems: true
+                items:
+                  type: string
+                  enum: [counts, sequence]
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [version, id, status, completed_steps, total_steps, audit_checksum]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        id:
+          $ref: '#/components/schemas/Digest'
+        status:
+          $ref: '#/components/schemas/Status'
+        completed_steps:
+          type: integer
+          minimum: 0
+          maximum: 3
+        total_steps:
+          type: integer
+          enum: [3]
+        audit_checksum:
+          $ref: '#/components/schemas/Digest'
+    Progress:
+      type: object
+      additionalProperties: false
+      required: [version, id, index, step, status, at, audit_checksum]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        id:
+          $ref: '#/components/schemas/Digest'
+        index:
+          type: integer
+          minimum: 1
+          maximum: 4
+        step:
+          type: string
+          enum: [accepted, counts, sequence, checkpoint]
+        status:
+          $ref: '#/components/schemas/Status'
+        at:
+          type: integer
+          format: int64
+          description: Unix time in milliseconds.
+        audit_checksum:
+          $ref: '#/components/schemas/Digest'
+    Failure:
+      type: object
+      additionalProperties: false
+      required: [code, retryable, degraded_fallback_used, correlation_id]
+      properties:
+        code:
+          type: string
+        retryable:
+          type: boolean
+        degraded_fallback_used:
+          type: boolean
+        correlation_id:
+          type: string

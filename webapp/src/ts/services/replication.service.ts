@@ -3,6 +3,7 @@ import { lastValueFrom } from 'rxjs';
 import { DbService } from './db.service';
 import { HttpClient } from '@angular/common/http';
 import { RulesEngineService } from '@mm-services/rules-engine.service';
+import * as fieldSync from '../../js/bootstrapper/field-sync';
 import * as formMedia from '../../js/bootstrapper/form-media';
 
 @Injectable({
@@ -19,28 +20,30 @@ export class ReplicationService {
   private readonly BATCH_SIZE=100;
 
   async replicateFrom():Promise<{ read_docs: number }> {
-    const remoteDocIdsRevs = await this.getRemoteDocs();
+    const response = await this.getRemoteDocs();
+    const ticket = await fieldSync.verifyManifest(response);
+    const remoteDocIdsRevs = response.doc_ids_revs;
     const localDocs = await this.dbService.get().allDocs();
 
     const localIdRevMap = Object.assign({}, ...localDocs.rows.map(row => ({ [row.id]: row.value?.rev })));
     const remoteIdRevMap = Object.assign({}, ...remoteDocIdsRevs.map(({ id, rev }) => ({ [id]: rev })));
 
-    const nbrDownloaded = await this.getMissingDocs(localIdRevMap, remoteDocIdsRevs);
-    const nbrDeleted = await this.getDeletesAndPurges(localIdRevMap, remoteIdRevMap);
+    const nbrDownloaded = await this.getMissingDocs(localIdRevMap, remoteDocIdsRevs, !!ticket);
+    const nbrDeleted = await this.getDeletesAndPurges(localIdRevMap, remoteIdRevMap, !!ticket);
+    await fieldSync.checkpoint(this.dbService.get(), ticket, remoteDocIdsRevs);
     this.syncFormMedia();
     return { read_docs: nbrDeleted + nbrDownloaded };
   }
 
-  private async getRemoteDocs():Promise<{ id; rev }[]> {
-    const getIdsReq = this.http.get<{ doc_ids_revs: { id; rev }[]}>(
+  private getRemoteDocs() {
+    const getIdsReq = this.http.get<{ doc_ids_revs: { id; rev }[], field_sync?: unknown, last_seq?: unknown }>(
       '/api/v1/replication/get-ids',
       { responseType: 'json' }
     );
-    const response = await lastValueFrom(getIdsReq);
-    return response.doc_ids_revs;
+    return lastValueFrom(getIdsReq);
   }
 
-  private async getMissingDocs(localIdRevMap, remoteDocIdsRevs):Promise<number> {
+  private async getMissingDocs(localIdRevMap, remoteDocIdsRevs, strict:boolean):Promise<number> {
     const docIdRevsToDownload = remoteDocIdsRevs
       .filter(({ id, rev }) => !localIdRevMap[id] || localIdRevMap[id] !== rev);
     const nbrDocs = docIdRevsToDownload.length;
@@ -50,19 +53,22 @@ export class ReplicationService {
       try {
         await this.downloadForm(formIdRev);
       } catch (err) {
+        if (strict) {
+          throw new Error('Incomplete field sync form download');
+        }
         console.error(`Error downloading form [${formIdRev.id}]`, err);
       }
     }
 
     while (docsToBatch.length) {
       const batch = docsToBatch.splice(0, this.BATCH_SIZE);
-      await this.downloadDocsBatch(batch);
+      await this.downloadDocsBatch(batch, strict);
     }
 
     return nbrDocs;
   }
 
-  private async getDeletesAndPurges(localIdRevMap, remoteIdRevMap):Promise<number> {
+  private async getDeletesAndPurges(localIdRevMap, remoteIdRevMap, strict:boolean):Promise<number> {
     const missingRemoteIds = Object.keys(localIdRevMap).filter(id => !remoteIdRevMap[id]);
     let nbrDeletes = 0;
 
@@ -74,9 +80,15 @@ export class ReplicationService {
         { responseType: 'json' }
       );
       const localIdsToDelete = (await lastValueFrom(getDeleteListReq)).doc_ids;
+      if (strict) {
+        fieldSync.verifyDeleteList(batch, localIdsToDelete);
+      }
       const deleteDocs = localIdsToDelete
         .map(id => ({ _id: id, _rev: localIdRevMap[id], _deleted: true, purged: true }));
-      await this.dbService.get().bulkDocs(deleteDocs);
+      const results = await this.dbService.get().bulkDocs(deleteDocs);
+      if (strict) {
+        fieldSync.verifyWrites(results, localIdsToDelete);
+      }
       nbrDeletes += deleteDocs.length;
     }
     return nbrDeletes;
@@ -93,12 +105,18 @@ export class ReplicationService {
       .catch(err => console.error('Error downloading form media', err));
   }
 
-  private async downloadDocsBatch(batch):Promise<void> {
+  private async downloadDocsBatch(batch, strict:boolean):Promise<void> {
     const res = await this.dbService.get({ remote: true }).bulkGet({ docs: batch, attachments: true, revs: true });
     const docs = res.results
       .map(result => result.docs && result.docs[0] && result.docs[0].ok)
       .filter(doc => doc);
-    await this.dbService.get().bulkDocs(docs, { new_edits: false });
+    if (strict) {
+      fieldSync.verifyBatch(batch, docs);
+    }
+    const results = await this.dbService.get().bulkDocs(docs, { new_edits: false });
+    if (strict) {
+      fieldSync.verifyWrites(results);
+    }
     this.rulesEngineService.monitorExternalChanges({ docs });
   }
 }

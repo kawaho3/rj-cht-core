@@ -43,6 +43,7 @@ RUN node -e "require('openrosa-formlist')"
 
 FROM application AS api
 
+COPY --from=build --chown=node:node /service/core/offline-first ./core/offline-first
 COPY --from=build /usr/bin/xsltproc /usr/bin/xsltproc
 COPY --from=build --chown=node:node /service/api ./api
 USER node

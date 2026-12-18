@@ -84,6 +84,7 @@ const cookie = require('./services/cookie');
 const deployInfo = require('./services/deploy-info');
 const dbDocHandler = require('./controllers/db-doc');
 const replication = require('./controllers/replication');
+const fieldSync = require('./controllers/field-sync');
 const app = express.Router({ strict: true });
 const asyncLocalStorage = require('./services/async-storage');
 const moment = require('moment');
@@ -302,6 +303,9 @@ app.get(
   [`/medic/_design/medic/_rewrite/`, appPrefix],
   (req, res) => res.sendFile(path.join(resources.webappPath, 'appcache-upgrade.html'))
 );
+
+// Field sync includes the session lookup in its offline deadline.
+app.use('/api/v2/rj_cht_core/offline-first-chw-field-sync-hardening', fieldSync);
 
 app.all('/medic{/{*any}}', (req, res, next) => {
   if (environment.db !== 'medic') {

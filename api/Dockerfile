@@ -14,6 +14,7 @@ WORKDIR /service
 
 COPY vendor/openrosa-formlist ./api/vendor/openrosa-formlist
 COPY --chown=root:root --chmod=755  ./shared-libs ./shared-libs
+COPY --chown=root:root --chmod=755  ./core/offline-first ./core/offline-first
 COPY --chown=root:root --chmod=755  node_modules/@medic ./node_modules/@medic
 COPY --chown=root:root --chmod=755  api ./api
 RUN chown -R root:1000 /service/api/build/static/webapp && \

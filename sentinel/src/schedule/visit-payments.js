@@ -11,7 +11,7 @@ const processOrder = async (order, authorization) => {
   // Only the writer that acquired this revision may contact the provider.
   order.attempts++;
   order.retry_at = Date.now() + FIVE_MINUTES * Math.min(2 ** (order.attempts - 1), 12);
-  const { rev } = await db.sentinel.put(order);
+  const { rev } = await payments.saveOrder(db.sentinel, order);
   order._rev = rev;
 
   const visit = await db.medic.get(order.visit_id).catch(err => {
@@ -32,7 +32,7 @@ const processOrder = async (order, authorization) => {
     }
   }
   delete order.retry_at;
-  await db.sentinel.put(order);
+  await payments.saveOrder(db.sentinel, order);
 };
 
 const execute = async () => {

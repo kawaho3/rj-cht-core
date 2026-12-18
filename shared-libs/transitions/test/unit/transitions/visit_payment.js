@@ -18,7 +18,7 @@ describe('visit_payment transition', () => {
       ...process.env, VISIT_PAYMENT_MODE: 'sandbox', VISIT_PAYMENT_ACCOUNT_ID: 'acc_test',
     });
     config.init({ get: sinon.stub().withArgs('transitions').returns({ visit_payment: rule }) });
-    sinon.stub(db.sentinel, 'put').resolves();
+    sinon.stub(db.sentinel, 'put').callsFake(order => Promise.resolve({ ok: true, id: order._id, rev: '1-new' }));
   });
 
   afterEach(() => sinon.restore());
@@ -68,6 +68,8 @@ describe('visit_payment transition', () => {
   });
 
   it('propagates storage failures other than an existing order', async () => {
+    db.sentinel.put.resolves({ ok: true });
+    await expect(transition.onMatch({ doc })).to.be.rejectedWith('Unconfirmed payment write');
     db.sentinel.put.rejects(new Error('unavailable'));
     await expect(transition.onMatch({ doc })).to.be.rejectedWith('unavailable');
   });

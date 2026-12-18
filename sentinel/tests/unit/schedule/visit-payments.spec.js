@@ -35,7 +35,7 @@ describe('Visit payment worker', () => {
     saved = [];
     sinon.stub(db.sentinel, 'put').callsFake(doc => {
       saved.push(structuredClone(doc));
-      return Promise.resolve({ rev: String(saved.length + 1) });
+      return Promise.resolve({ ok: true, id: doc._id, rev: String(saved.length + 1) });
     });
     sinon.stub(global, 'fetch').resolves(response(link));
   });
@@ -161,6 +161,18 @@ describe('Visit payment worker', () => {
     await worker.execute();
     expect(fetch.getCalls().map(c => c.args[1].method)).to.deep.equal(['GET', 'POST']);
     expect(saved[1].short_url).to.equal(link.short_url);
+  });
+
+  it('does not contact the provider on an unconfirmed or stale claim', async () => {
+    for (const receipt of [{ ok: false }, { ok: true, id: order._id, rev: order._rev },
+      { ok: true, id: 'other', rev: '2' }]) {
+      db.sentinel.put.resolves(receipt);
+      queue(order);
+      await worker.execute();
+    }
+    expect(fetch).not.to.have.been.called;
+    expect(db.medic.get).not.to.have.been.called;
+    expect(logger.warn.callCount).to.equal(3);
   });
 
   it('supports lists without a count and rejects inconsistent or incompatible matches without posting', async () => {

@@ -83,6 +83,7 @@ describe('auditing', () => {
       const docId = docIds[0];
       const auditBefore = await getAudit(docId);
       await utils.saveDoc(auditBefore.doc);
+      await utils.waitForAuditCount(docId, auditBefore.audit.history.length + 1);
       const auditAfter = await getAudit(docId);
 
       expect(auditAfter.audit.history.length).to.equal(auditBefore.audit.history.length + 1);
@@ -93,6 +94,7 @@ describe('auditing', () => {
       const docId = docIds[0];
       const auditBefore = await getAudit(docId);
       await utils.db.put(auditBefore.doc);
+      await utils.waitForAuditCount(docId, auditBefore.audit.history.length + 1);
       const auditAfter = await getAudit(docId);
 
       expect(auditAfter.audit.history.length).to.equal(auditBefore.audit.history.length + 1);
@@ -103,6 +105,7 @@ describe('auditing', () => {
       const docId = docIds[0];
       const auditBefore = await getAudit(docId);
       await utils.db.bulkDocs([auditBefore.doc]);
+      await utils.waitForAuditCount(docId, auditBefore.audit.history.length + 1);
       const auditAfter = await getAudit(docId);
 
       expect(auditAfter.audit.history.length).to.equal(auditBefore.audit.history.length + 1);
@@ -113,6 +116,7 @@ describe('auditing', () => {
       const docId = docIds[0];
       const auditBefore = await getAudit(docId);
       await utils.db.bulkDocs([auditBefore.doc], { new_edits: false });
+      await utils.waitForAuditCount(docId, auditBefore.audit.history.length + 1);
       const auditAfter = await getAudit(docId);
 
       expect(auditAfter.audit.history.length).to.equal(auditBefore.audit.history.length + 1);
@@ -167,6 +171,7 @@ describe('auditing', () => {
         auth,
       });
 
+      await utils.waitForAuditCount(docId, auditBefore.audit.history.length + 1);
       const auditAfter = await getAudit(docId);
 
       expect(auditAfter.audit.history.length).to.equal(auditBefore.audit.history.length + 1);
@@ -184,6 +189,7 @@ describe('auditing', () => {
         auth,
       });
 
+      await utils.waitForAuditCount(docId, auditBefore.audit.history.length + 1);
       const auditAfter = await getAudit(docId);
 
       expect(auditAfter.audit.history.length).to.equal(auditBefore.audit.history.length + 1);
@@ -201,6 +207,7 @@ describe('auditing', () => {
         auth,
       });
 
+      await utils.waitForAuditCount(docId, auditBefore.audit.history.length + 1);
       const auditAfter = await getAudit(docId);
 
       expect(auditAfter.audit.history.length).to.equal(auditBefore.audit.history.length + 1);

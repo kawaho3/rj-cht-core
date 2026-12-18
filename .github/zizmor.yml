@@ -24,8 +24,8 @@ rules:
       - release-helm-charts.yml
       # ai-review.yml uses pull_request_target so fork PRs can be reviewed with
       # the API secrets and a token that can comment. Each run is gated by a
-      # maintainer applying the `ai-review` label (triage/write access only). It
-      # checks out the PR head pinned to the labelled SHA but never executes PR code.
+      # maintainer applying the `ai-review` label (triage/write access only). The
+      # checkout uses the base SHA only. Untrusted PR code never runs.
       # Risk accepted: 2026-09-25.
       - ai-review.yml
 

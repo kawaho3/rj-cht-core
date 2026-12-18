@@ -17,6 +17,14 @@ describe('Contact List Page', () => {
     useRealNames: true,
   });
 
+  const report = docs.reports.find(doc => doc.form === 'pregnancy');
+  const openPatientReport = async () => {
+    await commonPage.goToReports();
+    await searchPage.performSearch(report.fields.patient_name);
+    await reportsPage.openReport(report._id);
+    await reportsPage.rightPanelSelectors.patientName().waitForDisplayed();
+  };
+
   before(async () => {
     await resizeWindowForScreenshots();
     await utils.saveDocs([...docs.places, ...docs.clinics, ...docs.persons, ...docs.reports]);
@@ -46,11 +54,7 @@ describe('Contact List Page', () => {
     await commonPage.goToPeople();
     expect(await commonPage.isPeopleListPresent()).to.be.true;
     await generateScreenshot('contact-page', 'people-list-visible');
-    await commonPage.goToReports();
-    await searchPage.performSearch('Amanda Allen');
-    await commonPage.waitForLoaders();
-    await reportsPage.openFirstReport();
-    await reportsPage.rightPanelSelectors.patientName().waitForDisplayed();
+    await openPatientReport();
     await generateScreenshot('contact-page', 'reports-visible');
     await reportsPage.rightPanelSelectors.patientName().click();
     await contactPage.waitForContactLoaded();
@@ -71,11 +75,7 @@ describe('Contact List Page', () => {
     expect(await commonPage.isContactTabPresent()).to.be.false;
     await generateScreenshot('contact-page', 'no-tab-visible');
     await commonPage.toggleMenuAndCaptureScreenshot('People', true, 'contact-page', 'no-menu-option');
-    await commonPage.goToReports();
-    await searchPage.performSearch('Amanda Allen');
-    await commonPage.waitForLoaders();
-    await reportsPage.openFirstReport();
-    await (reportsPage.rightPanelSelectors.patientName()).waitForDisplayed();
+    await openPatientReport();
     await generateScreenshot('contact-page', 'report-view-no-contacts');
     await reportsPage.rightPanelSelectors.patientName().click();
     await generateScreenshot('contact-page', 'report-no-contact-loaded');
@@ -98,11 +98,7 @@ describe('Contact List Page', () => {
     expect(await commonPage.isPeopleListPresent()).to.be.true;
     await commonPage.waitForPageLoaded();
     await generateScreenshot('contact-page', 'contacts-in-people-list');
-    await commonPage.goToReports();
-    await searchPage.performSearch('Amanda Allen');
-    await commonPage.waitForLoaders();
-    await reportsPage.openFirstReport();
-    await (reportsPage.rightPanelSelectors.patientName()).waitForDisplayed();
+    await openPatientReport();
     await generateScreenshot('contact-page', 'report-view-with-contacts');
     await reportsPage.rightPanelSelectors.patientName().click();
     await contactPage.waitForContactLoaded();
@@ -123,11 +119,7 @@ describe('Contact List Page', () => {
     expect(await commonPage.isContactTabPresent()).to.be.false;
     await generateScreenshot('contact-page', 'no-tab-visible-oPerms');
     await commonPage.toggleMenuAndCaptureScreenshot('People', true, 'contact-page', 'no-menu-option-no-Perms');
-    await commonPage.goToReports();
-    await searchPage.performSearch('Amanda Allen');
-    await commonPage.waitForLoaders();
-    await reportsPage.openFirstReport();
-    await (reportsPage.rightPanelSelectors.patientName()).waitForDisplayed();
+    await openPatientReport();
     await generateScreenshot('contact-page', 'report-view-no-contacts-no-perms');
     await reportsPage.rightPanelSelectors.patientName().click();
     await generateScreenshot('contact-page', 'report-no-contact-loaded-no-perms');

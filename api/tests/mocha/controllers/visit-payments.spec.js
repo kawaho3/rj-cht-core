@@ -76,7 +76,7 @@ describe('Visit payment API', () => {
         return Promise.reject({ status: 409 });
       }
       order = { ...doc, _rev: String(Number(doc._rev) + 1) };
-      return Promise.resolve();
+      return Promise.resolve({ ok: true, id: order._id, rev: order._rev });
     });
   });
   afterEach(() => sinon.restore());
@@ -217,5 +217,16 @@ describe('Visit payment API', () => {
     expect((await submit(event())).status).to.equal(503);
     expect(db.sentinel.get.callCount).to.equal(4);
     expect(order.status).to.equal('pending');
+  });
+
+  it('cannot acknowledge an unconfirmed capture and applies the retry exactly once', async () => {
+    db.sentinel.put.onFirstCall().resolves({ ok: false });
+    expect(await submit(event())).to.deep.equal({ status: 503, data: { error: 'Service Unavailable' } });
+    expect(order.status).to.equal('pending');
+    expect((await submit(event())).data.applied).to.equal(true);
+    const saved = structuredClone(order);
+    expect((await submit(event())).data.applied).to.equal(false);
+    expect(order).to.deep.equal(saved);
+    expect(db.sentinel.put.callCount).to.equal(2);
   });
 });

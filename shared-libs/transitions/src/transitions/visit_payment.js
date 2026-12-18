@@ -13,7 +13,7 @@ module.exports = {
     const ref = payments.reference(merchant, doc._id);
     // The protected order is also the queue entry. A repeated change cannot reset a paid order.
     try {
-      await db.sentinel.put({
+      await payments.saveOrder(db.sentinel, {
         _id: payments.documentId(ref),
         type: 'visit_payment',
         mode: merchant.mode,

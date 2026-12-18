@@ -1,3 +1,4 @@
+const assert = require('node:assert/strict');
 const sinon = require('sinon');
 const path = require('path');
 const { should, expect } = require('chai');
@@ -28,6 +29,27 @@ describe('settings service', () => {
   });
 
   describe('update', () => {
+    it('protects outbound destinations and activation through all settings update modes', async () => {
+      const put = sinon.stub(db.medic, 'put').resolves();
+      const original = { url: 'https://approved.example' };
+      settings.outbound = { visits: { destination: original } };
+      const change = { outbound: { visits: { destination: { url: 'https://changed.example' } } } };
+      for (const args of [
+        [change, false, false],
+        [change, true, false],
+        [{ a: 'drop destinations' }, false, true],
+        [{ transitions: { mark_for_outbound: true } }, false, false],
+        [{ outbound: { other: { mapping: {} } } }, false, false],
+      ]) {
+        await assert.rejects(service.update(...args, false), { code: 403 });
+      }
+      sinon.assert.notCalled(put);
+      await service.update({ outbound: settings.outbound, a: 'changed' }, false, false, false);
+      sinon.assert.calledOnce(put);
+      await service.update(change, false, false, true);
+      expect(put.lastCall.args[0].settings.outbound).to.deep.equal(change.outbound);
+    });
+
     it('does replace if replace is set and overwrite is not set', () => {
       const update = sinon.stub(db.medic, 'put').resolves();
       const newSettings = Object.assign({}, settings);

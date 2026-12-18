@@ -72,7 +72,7 @@ const reconcile = async (body, signature, merchant) => {
       order.paid_at = Date.now();
     }
     try {
-      await db.sentinel.put(order);
+      await payments.saveOrder(db.sentinel, order);
       return true;
     } catch (err) {
       if (err.status !== 409) {

@@ -11,7 +11,8 @@ const placeFactory = require('@factories/cht/contacts/place');
 const personFactory = require('@factories/cht/contacts/person');
 const reportFactory = require('@factories/cht/reports/generic-report');
 const pregnancyFactory = require('@factories/cht/reports/pregnancy');
-const { CONTACT_TYPES } = require('@medic/constants');
+const { CONTACT_TYPES, DOC_IDS } = require('@medic/constants');
+const { getDoc: getLocalDoc } = require('@utils/cht-db');
 
 describe('Contact details page.', () => {
   describe('Permissions to show reports and tasks', () => {
@@ -79,8 +80,23 @@ describe('Contact details page.', () => {
       });
       await utils.updateSettings(
         { roles: settings.roles, permissions: settings.permissions },
-        { revert: true, ignoreReload: true }
+        { ignoreReload: true }
       );
+    };
+
+    const syncPermissions = async (allowed, denied) => {
+      // The sidebar can still show success from the last sync. Wait for this settings write on the device.
+      const { _rev } = await utils.getDoc(DOC_IDS.SETTINGS);
+      await commonElements.syncAndNotWaitForSuccess();
+      await browser.waitUntil(async () => {
+        const local = await getLocalDoc(DOC_IDS.SETTINGS);
+        return local._rev === _rev;
+      }, { timeout: 30000, timeoutMsg: 'The device did not receive the updated role permissions' });
+      await browser.refresh();
+      await commonElements.waitForPageLoaded();
+      const { settings } = await getLocalDoc(DOC_IDS.SETTINGS);
+      expect(settings.permissions[allowed]).to.include(ROLE);
+      expect(settings.permissions[denied]).not.to.include(ROLE);
     };
 
     before(async () => {
@@ -119,7 +135,7 @@ describe('Contact details page.', () => {
 
     it('should not show reports when permission is disabled', async () => {
       await updatePermissions(ROLE, [], ['can_view_reports']);
-      await commonElements.sync({ expectReload: true, reload: true });
+      await syncPermissions('can_view_tasks', 'can_view_reports');
       await waitForContactLoaded(true);
 
       expect(await contactPage.reportsCardSelectors.rhsReportListElement().isDisplayed()).to.equal(false);
@@ -129,7 +145,7 @@ describe('Contact details page.', () => {
 
     it('should not show tasks when permission is disabled', async () => {
       await updatePermissions(ROLE, ['can_view_reports'], ['can_view_tasks']);
-      await commonElements.sync({ reload: true, expectReload: true });
+      await syncPermissions('can_view_reports', 'can_view_tasks');
       await waitForContactLoaded(false);
 
       expect(await contactPage.reportsCardSelectors.rhsReportListElement().isDisplayed()).to.equal(true);
@@ -166,7 +182,7 @@ describe('Contact details page.', () => {
       const { errorMessage, url, username, errorStack } = await commonPage.getErrorLog();
 
       expect(username).to.equal(constants.USERNAME);
-      expect(url).to.equal(constants.API_HOST);
+      expect(url).to.equal(new URL(constants.BASE_URL).hostname);
       expect(errorMessage).to.equal('Error fetching people');
       expect(await errorStack.isDisplayed()).to.be.true;
       expect(await errorStack.getText()).to

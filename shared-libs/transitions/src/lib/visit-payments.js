@@ -15,6 +15,16 @@ const reference = ({ mode, account }, visitId) => createHash('sha256')
 
 const documentId = ref => `visit-payment:${ref}`;
 
+// Only a fresh CouchDB receipt for this exact order proves the write was accepted.
+const saveOrder = async (database, order) => {
+  const receipt = await database.put(order);
+  if (receipt?.ok !== true || receipt.id !== order._id || typeof receipt.rev !== 'string' ||
+      !receipt.rev.trim() || receipt.rev === order._rev) {
+    throw new Error('Unconfirmed payment write');
+  }
+  return receipt;
+};
+
 // Razorpay Test Mode supports Standard links only. The local sandbox exercises the live UPI contract.
 const usesUpi = mode => mode === 'live' || mode === 'sandbox';
 
@@ -37,4 +47,4 @@ const eligible = (doc, rule) => Boolean(
 const matchesVisit = (order, doc, rule) => eligible(doc, rule) && order.visit_id === doc._id &&
   order.form === doc.form && order.amount === rule.amount_paise;
 
-module.exports = { merchant, reference, documentId, eligible, matchesVisit, usesUpi, matchesLinkOptions };
+module.exports = { merchant, reference, documentId, eligible, matchesVisit, usesUpi, matchesLinkOptions, saveOrder };

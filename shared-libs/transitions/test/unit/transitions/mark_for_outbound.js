@@ -124,6 +124,26 @@ describe('mark for outbound', () => {
         });
     });
 
+    it('changes the pending queue only when an edit adds a new failed destination', async () => {
+      change.doc = { _id: 'report', type: 'data_record', form: 'test' };
+      config.get.returns({ test: { relevant_to: 'true' }, test2: { relevant_to: 'doc.secondTime' } });
+      outbound.send.rejects(new Error('unavailable'));
+      const existing = { _id: 'task:outbound:report', _rev: '1-a', created: 123, doc_id: 'report', queue: ['test'] };
+      db.sentinel.get.resolves(existing);
+      db.sentinel.put.resolves({ ok: true, rev: '2-b' });
+
+      await markForOutbound.onMatch(change);
+      sinon.assert.notCalled(db.sentinel.put);
+      change.doc.secondTime = true;
+      await markForOutbound.onMatch(change);
+      const expanded = { ...existing, queue: ['test', 'test2'] };
+      sinon.assert.calledOnceWithExactly(db.sentinel.put, expanded);
+      db.sentinel.get.resolves({ ...expanded, _rev: '2-b' });
+      await markForOutbound.onMatch(change);
+      sinon.assert.calledOnce(db.sentinel.put);
+      assert.deepEqual(outbound.send.args.map(args => args[1]), ['test', 'test', 'test2', 'test', 'test2']);
+    });
+
     it('adds a failed webhook to the existing queue once and ignores unrelated forms', async () => {
       const webhook = { form: 'visit', destination: { type: 'webhook' } };
       change.doc = { type: 'data_record', form: 'visit', _id: 'report' };

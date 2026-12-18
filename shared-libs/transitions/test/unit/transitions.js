@@ -17,6 +17,7 @@ const asyncOnlyTransitions = [
   'generate_patient_id_on_people',
   'generate_shortcode_on_contacts',
   'create_user_for_contacts',
+  'visit_payment',
 ];
 
 describe('transitions', () => {

@@ -77,6 +77,9 @@ services:
       target: api
     environment:
       <<: *app-environment
+      VISIT_PAYMENT_MODE: ${VISIT_PAYMENT_MODE:-}
+      VISIT_PAYMENT_ACCOUNT_ID: ${VISIT_PAYMENT_ACCOUNT_ID:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
       UPGRADE_SERVICE_URL: http://127.0.0.1:5100
       WORKSPACES_ENABLED: ${WORKSPACES_ENABLED:-false}
       WORKSPACE_WEBHOOK_SECRET: ${WORKSPACE_WEBHOOK_SECRET:-}
@@ -101,6 +104,10 @@ services:
     environment:
       <<: *app-environment
       API_HOST: api
+      VISIT_PAYMENT_MODE: ${VISIT_PAYMENT_MODE:-}
+      VISIT_PAYMENT_ACCOUNT_ID: ${VISIT_PAYMENT_ACCOUNT_ID:-}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
     depends_on:
       api:
         condition: service_healthy

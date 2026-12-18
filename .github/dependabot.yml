@@ -62,12 +62,10 @@ updates:
     groups:
       github-actions:
         patterns:
-          - "*" 
+          - "*"
     cooldown:
+      # GitHub Actions supports a single cooldown across all versions.
       default-days: 7
-      semver-major-days: 14
-      semver-minor-days: 7
-      semver-patch-days: 7
 
   - package-ecosystem: "npm"
     directory: "/webapp"

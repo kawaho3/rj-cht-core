@@ -212,6 +212,7 @@
     "yaml": "2.9.1"
   },
   "dependencies": {
+    "@opentelemetry/api": "1.9.1",
     "async": "^3.2.6",
     "bikram-sambat": "^1.8.1",
     "body-parser": "^2.3.0",
@@ -262,10 +263,12 @@
     "uuid": "^10.0.0",
     "winston": "^3.18.3",
     "workbox-build": "^7.4.1",
+    "ws": "8.23.3",
     "xmlbuilder": "^15.1.1"
   },
   "overrides": {
-    "node-fetch": "$node-fetch"
+    "node-fetch": "$node-fetch",
+    "ws@8": "8.23.3"
   },
   "homepage": "https://github.com/kawaho3/rj-cht-core",
   "bugs": {

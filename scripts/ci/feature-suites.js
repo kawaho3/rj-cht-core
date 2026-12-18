@@ -71,6 +71,16 @@ const features = {
     instance: 'scripts/ci/test-archive-instance.sh',
     fixtures: ['scripts/phi/verify-instance.js', 'docker-compose.phi.yml'],
   },
+  fhir: {
+    sources: ['api/src/controllers/fhir-bridge.js', 'core/fhir/profile.js',
+      'core/fhir/fhir_r4_dhis2_interoperability_bridge_schema.js',
+      'core/fhir/fhir_r4_dhis2_interoperability_bridge_service.js',
+      'core/fhir/fhir_r4_dhis2_interoperability_bridge_adapter.js',
+      'scripts/fhir/bridge.js', 'scripts/fhir/codec.js'],
+    mocha: ['api/tests/mocha/controllers/fhir-bridge.spec.js'],
+    instance: 'scripts/ci/test-fhir-instance.sh',
+    fixtures: ['scripts/ci/verify-fhir-bridge.js', 'docker-compose.fhir.yml', 'core/fhir/openapi.yml'],
+  },
 };
 
 const specs = feature => [...feature.mocha || [], ...feature.chrome || []];

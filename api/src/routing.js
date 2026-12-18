@@ -293,6 +293,8 @@ app.get('/', function(req, res) {
   }
 });
 
+app.use('/api/v2/rj_cht_core/fhir-r4-dhis2-interoperability-bridge', require('./controllers/fhir-bridge').route);
+
 app.get('/dbinfo', connectedUserLog, (req, res) => {
   req.url = '/';
   proxy.web(req, res);

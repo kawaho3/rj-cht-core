@@ -1,0 +1,17 @@
+# Local, synthetic-data testing only. Keep the trusted client and its private keys separate.
+services:
+  # CHT restarts its change listeners after a broken database connection.
+  sentinel:
+    restart: "on-failure:3"
+  api:
+    restart: "on-failure:3"
+    environment:
+      RJ_FHIR_TENANT_ID: ${RJ_FHIR_TENANT_ID:?Set an opaque tenant ID}
+      RJ_FHIR_ORIGIN: https://localhost:8443
+    volumes:
+      - type: bind
+        source: ${RJ_FHIR_KEYS:?Set the absolute path to the server verification keys}
+        target: /run/secrets/rj-fhir
+        read_only: true
+        bind:
+          create_host_path: false

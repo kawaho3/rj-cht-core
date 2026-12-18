@@ -53,6 +53,23 @@ describe('couch-request', () => {
     sinon.restore();
   });
   
+  it('reuses only the internal pool while keeping session headers separate', async () => {
+    const url = 'http://test.com:5984/_session';
+    await couchRequest.get({ url, headers: { cookie: 'first' } });
+    await couchRequest.get({ url, headers: { cookie: 'second' } });
+    await couchRequest.get({ url: 'https://outside.example.org/' });
+    await couchRequest.get({ url, proxy: 'http://proxy.example.org' });
+
+    const [first, second, external, proxied] = global.fetch.args.map(call => call[1]);
+    expect(undici.Agent.callCount).to.equal(2);
+    expect(first.dispatcher).to.equal(second.dispatcher);
+    expect(first.headers.cookie).to.equal('first');
+    expect(second.headers.cookie).to.equal('second');
+    expect(external.dispatcher).not.to.equal(first.dispatcher);
+    expect(proxied.dispatcher).not.to.equal(first.dispatcher);
+    expect(undici.ProxyAgent.callCount).to.equal(1);
+  });
+
   it('should make basic GET request', async () => {
     global.fetch.resolves(buildResponse({ body: 'yes' }));
     expect(await couchRequest.get({ uri })).to.equal('yes');

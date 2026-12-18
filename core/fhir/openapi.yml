@@ -1,0 +1,215 @@
+openapi: 3.0.3
+info:
+  title: RJ CHT Core FHIR R4 and DHIS2 reporting bridge
+  version: 1.0.0
+  description: Synchronize sealed monthly totals within a dedicated CHT deployment.
+servers:
+  - url: https://localhost:8443
+security:
+  - session: []
+  - basic: []
+paths:
+  /api/v2/rj_cht_core/fhir-r4-dhis2-interoperability-bridge:
+    post:
+      operationId: submitBridgeDelta
+      summary: Apply an attested set of changes or return its durable receipt
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          description: Replica UUID followed by a colon and that replica's new counter
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}:[1-9][0-9]{0,9}$'
+      requestBody:
+        required: true
+        description: Up to 192 KiB uncompressed
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Delta' }
+      responses:
+        '200':
+          description: Committed or replayed change
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '409':
+          description: Clock conflict or reuse of a key with a different change
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v2/rj_cht_core/fhir-r4-dhis2-interoperability-bridge/source:
+    post:
+      operationId: getCHTMonthlyTotals
+      summary: Export authorized CHT target counts at a stable Sentinel checkpoint over HTTPS
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version, dataSet, orgUnit, period]
+              properties:
+                version: { type: integer, enum: [1] }
+                dataSet: { $ref: '#/components/schemas/Uid' }
+                orgUnit: { $ref: '#/components/schemas/Uid' }
+                period: { $ref: '#/components/schemas/Period' }
+      responses:
+        '200':
+          description: Aggregate counts for sealing by the trusted client
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Report' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v2/rj_cht_core/fhir-r4-dhis2-interoperability-bridge/{id}:
+    get:
+      operationId: getBridgeSnapshot
+      summary: Read an authenticated snapshot or compacted delta
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Since'
+      responses:
+        '200':
+          description: Current clock and winning cells since the requested cursor
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Frame' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/v2/rj_cht_core/fhir-r4-dhis2-interoperability-bridge/{id}/events:
+    get:
+      operationId: subscribeBridge
+      summary: Upgrade to a read-only WebSocket and receive a binary UTF-8 JSON Frame on connect and changes
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Since'
+      responses:
+        '101':
+          description: Stream of binary frames, close 1008 on denial or 1013 on provider failure
+          x-frame-schema: { $ref: '#/components/schemas/Frame' }
+        default:
+          description: Rejected handshake with no response body
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: AuthSession }
+    basic: { type: http, scheme: basic }
+  parameters:
+    Id:
+      in: path
+      name: id
+      required: true
+      schema: { $ref: '#/components/schemas/Digest' }
+    Since:
+      in: query
+      name: since
+      description: Last applied cursor. Zero requests a complete snapshot.
+      schema: { type: integer, format: int64, minimum: 0, default: 0 }
+  responses:
+    Error:
+      description: Invalid input, denied access, unknown stream, conflict, integrity failure or temporary outage
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Uid: { type: string, pattern: '^[A-Za-z][A-Za-z0-9]{10}$' }
+    Period: { type: string, pattern: '^[1-9][0-9]{3}(0[1-9]|1[012])$' }
+    Digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+    Replica: { type: string, pattern: '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' }
+    Tick: { type: integer, minimum: 1, maximum: 2147483647 }
+    Clock:
+      type: object
+      minProperties: 1
+      maxProperties: 32
+      description: One positive counter per observed replica UUID
+      additionalProperties: { $ref: '#/components/schemas/Tick' }
+    Box:
+      type: string
+      nullable: true
+      description: Unpadded base64url IV, ciphertext and GCM tag. Null is an explicit deletion.
+      pattern: '^[A-Za-z0-9_-]{80,640}$'
+    Delta:
+      type: object
+      additionalProperties: false
+      required: [version, id, replica, clock, changes, encryption, signature]
+      properties:
+        version: { type: integer, enum: [1] }
+        id: { $ref: '#/components/schemas/Digest' }
+        replica: { $ref: '#/components/schemas/Replica' }
+        clock: { $ref: '#/components/schemas/Clock' }
+        encryption: { type: string, enum: [R08_MLS_EXPORTER_AES256GCM_V1] }
+        signature: { type: string, pattern: '^[A-Za-z0-9_-]{86}$' }
+        changes:
+          type: array
+          minItems: 1
+          maxItems: 256
+          description: Cells strictly ordered by ascending unique tag
+          items:
+            type: object
+            additionalProperties: false
+            required: [tag, box]
+            properties:
+              tag: { $ref: '#/components/schemas/Digest' }
+              box: { $ref: '#/components/schemas/Box' }
+    Receipt:
+      type: object
+      required: [version, event, id, status, cursor, state_checksum, audit_checksum]
+      properties:
+        version: { type: integer, enum: [1] }
+        event: { type: string, enum: [com.vitatalent.r39.fhir_r4_dhis2_interoperability_bridge.v1] }
+        id: { $ref: '#/components/schemas/Digest' }
+        status: { type: string, enum: [committed] }
+        cursor: { type: integer, format: int64, minimum: 1 }
+        state_checksum: { $ref: '#/components/schemas/Digest' }
+        audit_checksum: { $ref: '#/components/schemas/Digest' }
+    Frame:
+      allOf:
+        - $ref: '#/components/schemas/Receipt'
+        - type: object
+          required: [kind, from, clock, entries]
+          properties:
+            kind: { type: string, enum: [snapshot, delta] }
+            from: { type: integer, format: int64, minimum: 0 }
+            clock: { $ref: '#/components/schemas/Clock' }
+            entries:
+              type: array
+              maxItems: 256
+              items:
+                type: object
+                additionalProperties: false
+                required: [tag, box, time, replica, tick]
+                properties:
+                  tag: { $ref: '#/components/schemas/Digest' }
+                  box: { $ref: '#/components/schemas/Box' }
+                  time: { type: integer, format: int64, minimum: 1 }
+                  replica: { $ref: '#/components/schemas/Replica' }
+                  tick: { $ref: '#/components/schemas/Tick' }
+    Report:
+      type: object
+      additionalProperties: false
+      required: [dataSet, period, dataValues]
+      properties:
+        dataSet: { $ref: '#/components/schemas/Uid' }
+        period: { $ref: '#/components/schemas/Period' }
+        dataValues:
+          type: array
+          maxItems: 256
+          items:
+            type: object
+            additionalProperties: false
+            required: [dataElement, orgUnit, value]
+            properties:
+              orgUnit: { $ref: '#/components/schemas/Uid' }
+              dataElement: { $ref: '#/components/schemas/Uid' }
+              categoryOptionCombo: { $ref: '#/components/schemas/Uid' }
+              attributeOptionCombo: { $ref: '#/components/schemas/Uid' }
+              value: { type: string, pattern: '^(0|[1-9][0-9]{0,9})$' }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, retryable, degraded_fallback_used, correlation_id]
+      properties:
+        code: { type: string }
+        retryable: { type: boolean }
+        degraded_fallback_used: { type: boolean }
+        correlation_id: { type: string, format: uuid }

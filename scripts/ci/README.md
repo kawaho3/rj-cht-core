@@ -46,7 +46,35 @@ Run the same instance command with `payments`, `sync` or `archive` when present.
 
 ### Before merging
 
-Require **Feature quality gate** and the wider **PR quality gate** from [#19](https://github.com/kawaho3/rj-cht-core/pull/19) after both appear on GitHub. A maintainer can add the checks under **Settings → Rules → Rulesets** for `main`. The [feature ruleset template](../../.github/rulesets/feature-quality.json) adds the feature check only. Preserve existing requirements and select GitHub Actions as the expected source. Committing a template does not activate repository rules.
+Read the [mandatory guide](../../docs/feature-verification.md) and [checklist](PR_CHECKLIST.md). The [combined ruleset](../../.github/rulesets/mandatory-quality.json) supersedes the two individual examples. Keep unrelated branch requirements in force.
+
+### Enforcement on main
+
+The rule targets only main. Require an up-to-date PR, resolved conversations, an independent approval that expires on new commits, no bypass, no branch deletion or force pushes and five checks from GitHub Actions. Check that another reviewer with write access is available before enabling mandatory approval. In Settings → Rules → Rulesets import the combined definition or add the same checks to the active branch rule. Inspect existing settings before applying changes. A repository administrator can create the ruleset once and confirm effective checks.
+
+```bash
+repo=kawaho3/rj-cht-core
+gh api "repos/$repo/rulesets" --jq '.[] | [.id, .name, .enforcement]'
+# Only if absent
+gh api --method POST "repos/$repo/rulesets" --input .github/rulesets/mandatory-quality.json
+gh api "repos/$repo/rules/branches/main" --jq '.[] | [.type, .parameters]'
+```
+
+| Check | Before | What blocks the change now |
+| --- | --- | --- |
+| PR quality gate | Eight groups, coverage in NYC and Karma, generated docs and timings. A worker could overwrite another worker's file. | Same groups plus generated API compatibility. Jobs also enforce the additional policy tests, worker completeness and performance ceilings. |
+| Feature quality gate | Mapped individual and neighboring feature tests and clean installations. | Preserve the existing gate and review all changed tests independently against the base. Missing installed suites, empty cases or changes without relevant test bodies fail. |
+| Review integrity | Only the title was linted. | The policy from the base checks whitespace, six evidence fields, three acceptance rows, six confirmations, tracker links, current SHA, changed cases, assertion counts, thresholds, placeholders and mandatory workflow structure. Update PR evidence on each push. |
+| Security quality gate | CodeQL targeted master. Vulnerable dependencies and Windows behavior had no mandatory PR gate. | Extended Python and JS/TS scans on main, high severity results in touched files, npm lock audits including development dependencies, and Windows client/worker regressions must finish. The weekly scan checks CodeQL findings across all files. |
+| zizmor | Scanner results could be uploaded without blocking. | Medium and high offline findings block PRs and merge groups. Online scans still publish on main and schedule. |
+
+Run `bash scripts/ci/check-api.sh "$base"` after `npm run build-documentation`. The generator validates the specification and the comparison preserves existing routes, methods, parameters, status codes, security declarations and schema shapes. Keep compatible routes during migration. Standalone specs under `core/*/openapi.yml` join when present.
+
+The performance job collects fresh per-process JSON files from the seeded browser run. For contacts, reports and tasks respectively, five warm samples must have medians at or below 1.5, 2 and 5 seconds. Allow 30 seconds for initial replication (two samples, slower value), 45 seconds with tasks (three samples, median) and 1536 MiB peak RSS per Node worker. This is a coarse regression alarm based on hosted browser runs, separate from browser heap or deployment capacity. Recalibrate deliberately with repeatable measurements.
+
+Run `node --test tests/ci/portability.test.js tests/ci/verification.test.js` to exercise successful and defective inputs. For an enforcement drill open a test PR with incomplete evidence. Verify **Review integrity** fails and GitHub prevents merging. Fill the evidence, confirm all checks apply to the current head and close the drill without merging. Inspect runner logs and preserve the original failure when retrying.
+
+An existing advisory is visible even when unchanged. The audit fails on new high or critical advisory paths and malformed or unavailable reports. Triage inherited risks separately. Tests catch common regressions. Review changes to the guard, source/test mapping, check names, exclusions, dependencies and budgets as sensitive changes. Required names alone cannot distinguish a replaced workflow from the intended one. Require independent review. The one-time installation on `4e41472` uses the candidate checker. Subsequent PRs load it from the trusted base.
 
 Review both the latest combined result and the assertions. The wider gate owns production builds, full coverage, desktop, mobile, integration and Kubernetes tests. Reviewers still need evidence for real provider delivery, physical devices, PDF layout and production privacy, infrastructure and recovery controls.
 

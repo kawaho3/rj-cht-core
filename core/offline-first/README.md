@@ -23,7 +23,7 @@ The script is restricted to loopback port 8080. It exercises authenticated contr
 
 ## Reproduce the automated checks
 
-The Offline field sync workflow runs the device tests alone and after the bootstrapper suite, then exercises subsequent pulls in Chrome. From the repository root with locked dependencies installed, run the following checks. The first-boot test disconnects on the second batch and verifies that PouchDB retains the first 100 revisions and downloads only the last revision on retry.
+The [feature workflow](../../.github/workflows/feature-quality.yml) runs the device tests alone and after the bootstrapper suite, then exercises subsequent pulls in Chrome. From the repository root with locked dependencies installed, run the following checks. The first-boot test disconnects on the second batch and verifies that PouchDB retains the first 100 revisions and downloads only the last revision on retry.
 
 ```sh
 ./node_modules/.bin/mocha --fail-zero --forbid-only --forbid-pending webapp/tests/mocha/unit/field-sync.spec.js
@@ -45,6 +45,6 @@ The device follows a 202 response with up to three reads of the same job within 
 ## Operations and privacy
 
 - Each `rj_cht_core_core_f01_state_f01` document is stored in the restricted Sentinel database. CouchDB revision checks serialize the four writes per key. The signed event chain detects changes to the payload or history on read. Keep database access restricted and protect the signing secret. The deployment must manage retention of this pseudonymous metadata.
-- Both the webapp confirmation request and API control operations have a 350 ms budget. If confirmation is unavailable the verified local pull remains usable. The API returns a correlation ID and a retryable 503 for provider outages. Temporary 429 and 5xx storage responses have up to three jittered retries. Five failures within 30 seconds trip a process-local circuit with a recovery probe after 15 seconds. Unfinished work resumes on resubmission.
+- The API budgets 250 ms for a control operation, reserving 100 ms of the 350 ms webapp confirmation budget for transport and delivery. Late authorization results cannot start a checkpoint. Timed-out provider work counts against the concurrency limit until it settles. If confirmation is unavailable the verified local pull remains usable. The API returns a correlation ID and a retryable 503 for provider outages. Temporary 429 and 5xx storage responses have up to three jittered retries. Five failures within 30 seconds trip a process-local circuit with a recovery probe after 15 seconds. Unfinished work resumes on resubmission.
 - Use existing CHT Express metrics and API warnings to investigate interruptions. Local configuration is the feature flag. No external telemetry service receives these events.
 - Use synthetic data for local testing. This change leaves the existing PouchDB and CHT clinical transport in place. Production use with protected health information requires a separately provisioned isolated HIPAA environment, client-side R08 encryption, access controls, retention review and deployment-specific performance and security verification. This checkout does not provision those systems.

@@ -21,7 +21,7 @@ https://docs.communityhealthtoolkit.org/contribute/code/workflow/#commit-message
 
 <!-- DESCRIPTION -->
 
-<!-- Link the feature issue with Closes #N. For shared work use Refs #N. Keep tracker #1 open. -->
+<!-- Use Closes #N for a completed standalone issue or Refs #N for shared work. Keep #1, #20 and #28 open. -->
 
 <!-- ISSUE NUMBER -->
 
@@ -37,7 +37,16 @@ https://docs.communityhealthtoolkit.org/contribute/code/workflow/#commit-message
 
 ## Regression evidence
 
-Review [tracker #1](https://github.com/kawaho3/rj-cht-core/issues/1) before opening the PR. Identify the commit tested, affected roles and overlapping PRs. Use synthetic data and remove secrets from logs.
+Follow the [mandatory guide](https://github.com/kawaho3/rj-cht-core/issues/28). Replace every blank below. Use the full 40-character head SHA. Include one or more exact commands, counts, and a failure observed before the fix. A blocked requirement means the PR stays open.
+
+Tested commit:
+Verification command:
+Observed result:
+Failure reproduced:
+Rollout and rollback:
+Unverified items:
+
+<!-- Give a reason for each inapplicable case, identify the owner of outstanding work and use only redacted results. -->
 
 | Acceptance criterion or prior defect | Test or command | Expected result | Actual result and count |
 | --- | --- | --- | --- |
@@ -51,7 +60,11 @@ Review [tracker #1](https://github.com/kawaho3/rj-cht-core/issues/1) before open
 - [ ] I tested the affected permissions, duplicate requests, session changes and offline data where applicable. I restored mocks and kept coverage thresholds intact.
 - [ ] I checked related open PRs and tested shared behavior against the current base.
 
-The reviewer should reproduce the highest-risk case. The maintainer should check **PR quality gate** on the latest revision and review any outstanding evidence before merging.
+- [ ] I verified the persisted result and reviewed the failure evidence.
+- [ ] I checked the contracts, compatibility, security and resource budgets that apply.
+- [ ] I documented rollback and identified owners for outstanding checks.
+
+The reviewer repeats the highest-risk case. The maintainer checks the latest merge result, all required jobs and the evidence for each acceptance criterion.
 
 <!-- COMPOSE URLS GO HERE - DO NOT CHANGE -->
 

@@ -251,9 +251,10 @@ describe('R39-F01 field sync', () => {
   });
 
   it('returns a retryable, redacted fallback within 500 ms when a provider stalls', async () => {
-    auth.getUserCtx.returns(new Promise(() => {}));
+    const provider = Promise.withResolvers();
+    auth.getUserCtx.returns(provider.promise);
     const start = performance.now();
-    const res = await submit();
+    const res = await submit().finally(() => provider.resolve({ name: user.name, roles: user.roles }));
     expect(res.status).to.equal(503);
     expect(performance.now() - start).to.be.below(500);
     expect(res.headers.get('retry-after')).to.equal('15');
@@ -263,6 +264,27 @@ describe('R39-F01 field sync', () => {
       degraded_fallback_used: true, correlation_id: error.correlation_id,
     });
     expect(error.correlation_id).to.be.a('string').and.not.empty;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(auth.getUserSettings.called).to.equal(false);
+    expect(writes).to.equal(0);
+  });
+
+  it('reserves response time before the device timeout and discards late permission results', async () => {
+    const late = Promise.withResolvers();
+    auth.getUserSettings.onFirstCall().callsFake(() => {
+      setTimeout(() => late.resolve(user), 300);
+      return late.promise;
+    });
+    const fallback = await submit();
+    await late.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(fallback.status).to.equal(503);
+    expect(fallback.headers.get('retry-after')).to.equal('15');
+    expect(writes).to.equal(0);
+    expect(db.sentinel.get.called).to.equal(false);
+    const retry = await submit();
+    expect(retry.status).to.equal(202);
+    expect(docs.size).to.equal(1);
   });
 
   it('resumes after restart at the first unfinished stage and ignores late CAS collisions', async () => {

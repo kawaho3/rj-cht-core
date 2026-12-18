@@ -57,32 +57,40 @@ router.use((req, res, next) => {
   next();
 });
 
+// The device gives confirmation 350 ms. Reserve 100 ms for transport and response delivery.
+const CONTROL_MS = 250;
 let outstanding = 0;
 const execute = async (req, action) => {
   if (outstanding >= 128) {
     schema.fail(503);
   }
-  const deadline = performance.now() + 350;
+  const deadline = performance.now() + CONTROL_MS;
+  let expired = false;
+  const checkDeadline = () => {
+    if (expired || performance.now() >= deadline) {
+      schema.fail(503);
+    }
+  };
+  const run = async () => {
+    await authenticate(req);
+    checkDeadline();
+    const actor = await authorize(req.userCtx, req.syncConfig);
+    checkDeadline();
+    return { session: req.userCtx, result: await action(actor) };
+  };
   outstanding++;
   try {
-    await authenticate(req);
-    if (performance.now() >= deadline) {
-      schema.fail(503);
-    }
-    const actor = await authorize(req.userCtx, req.syncConfig);
-    if (performance.now() >= deadline) {
-      schema.fail(503);
-    }
-    return { session: req.userCtx, result: await action(actor) };
+    // Timed-out calls still consume capacity until the actual provider settles.
+    return await withDeadline(run().finally(() => outstanding--), CONTROL_MS);
   } finally {
-    outstanding--;
+    expired = true;
   }
 };
 
 const pendingReads = new Map();
 const control = async (req, action) => {
   if (req.method !== 'GET' || !req.headers.cookie || req.headers.authorization) {
-    return (await withDeadline(execute(req, action))).result;
+    return (await execute(req, action)).result;
   }
 
   // Overlapping polls may share one live session check only when the complete credential,
@@ -91,7 +99,7 @@ const control = async (req, action) => {
   delete headers[HTTP_HEADERS.REQUEST_ID];
   const key = schema.sign(req.syncConfig.secret, [req.syncConfig.tenant, req.path, headers]);
   if (!pendingReads.has(key)) {
-    const read = withDeadline(execute(req, action)).finally(() => pendingReads.delete(key));
+    const read = execute(req, action).finally(() => pendingReads.delete(key));
     pendingReads.set(key, read);
   }
   const { session, result } = await pendingReads.get(key);

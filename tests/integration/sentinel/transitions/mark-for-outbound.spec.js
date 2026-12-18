@@ -564,8 +564,8 @@ describe('mark_for_outbound', () => {
           expect(tasks[0].queue).to.deep.equal(['test']);
         });
     });
-    it('does not update an existing task if a report gets edited', () => {
-      let report = makeReport();
+    it('does not update an existing task if a report gets edited', async () => {
+      const report = makeReport();
       const config = {
         transitions: {
           mark_for_outbound: true
@@ -580,26 +580,31 @@ describe('mark_for_outbound', () => {
         }
       };
 
-      return utils
-        .updateSettings(config, { ignoreReload: 'sentinel' })
-        .then(() => utils.saveDoc(report))
-        .then(() => sentinelUtils.waitForSentinel([report._id]))
-        .then(getTasks)
-        .then(tasks => {
-          expect(tasks).to.have.lengthOf(1);
-          expect(tasks[0].queue).to.deep.equal(['test']);
-        })
-        .then(() => utils.getDoc(report._id))
-        .then(result => {
-          report = result;
-          report.secondTime = true;
-          return utils.saveDoc(report);
-        })
-        .then(getTasks)
-        .then(tasks => {
-          expect(tasks).to.have.lengthOf(1);
-          expect(tasks[0].queue).to.deep.equal(['test']);
-        });
+      // A successful CouchDB save precedes asynchronous transition processing.
+      // Always observe the queue after Sentinel has consumed that report revision.
+      const saveAndRead = async doc => {
+        await utils.saveDoc(doc);
+        await sentinelUtils.waitForSentinel([report._id]);
+        const tasks = await getTasks();
+        expect(tasks).to.have.lengthOf(1);
+        expect(tasks[0].doc_id).to.equal(report._id);
+        return tasks[0];
+      };
+      const edit = async fields => saveAndRead({ ...await utils.getDoc(report._id), ...fields });
+      await utils.updateSettings(config, { ignoreReload: 'sentinel' });
+      const original = await saveAndRead(report);
+      expect(original.queue).to.deep.equal(['test']);
+      const unchanged = await edit({ note: 'unrelated edit' });
+      expect(unchanged.queue).to.deep.equal(['test']);
+      expect(unchanged).to.deep.equal(original);
+
+      // A newly eligible destination must join the same task, preserving previous retries.
+      const expanded = await edit({ secondTime: true });
+      expect(expanded.queue).to.deep.equal(['test', 'test2']);
+      expect(expanded._id).to.equal(original._id);
+      expect(expanded.created).to.equal(original.created);
+      expect(expanded._rev).not.to.equal(original._rev);
+      expect(await edit({ note: 'another edit' })).to.deep.equal(expanded);
     });
   });
 

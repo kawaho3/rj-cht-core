@@ -85,6 +85,10 @@ The first reminder becomes eligible the day after the appointment in UTC, plus `
 
 Use `translation_key` in place of `message` to use a deployment's translated reminder text. Set `enabled` to `false` to pause the workflow.
 
+### Encrypted reporting
+
+The optional [FHIR R4 and DHIS2 bridge](core/fhir/README.md) synchronizes encrypted reporting totals between authorized clients.
+
 ### Builds behind a TLS-inspecting proxy
 
 If the builder needs a proxy CA, provide its trusted CA bundle as the optional BuildKit secret `proxy_ca`. Keep the following Compose override outside the checkout and add it with a second `-f` flag. Set `RJ_BUILD_CA` to the path of your trusted CA bundle before starting the build.

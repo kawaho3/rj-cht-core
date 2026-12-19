@@ -18,9 +18,11 @@ Export a `COUCH_URL` env variable so sentinel knows what database to use. e.g.
 export COUCH_URL='http://myadminuser:myadminpass@localhost:5984/medic'
 ```
 
-If you want to allow cross-origin requests, add the flag `--allow-cors` when starting api. E.g.
+For local development, `--allow-cors` enables credentialed cross-origin reads from the webapp, API and standalone proxy. The allowed hosts are `localhost`, `127.0.0.1` and `[::1]` on HTTP ports 4200, 5988 and 8080 or HTTPS port 8443. Keep the flag off in production.
 
     node server.js --allow-cors
+
+Each API process limits a single network peer to 1,200 requests per second, independently of the login limits. Run behind CHT nginx so it appends the peer address to the forwarding chain. Clients sharing a gateway share the budget. Respect the `Retry-After` header on a 429 response.
 
 ## Run
 

@@ -144,20 +144,23 @@ const lowercaseHeaders = headers => Object.assign(
   ...Object.keys(headers).map(key => ({ [key.toLowerCase()]: headers[key] }))
 );
 
+// New agents retain idle sockets for each poll and can exhaust the local HAProxy limit.
+// Undici pools by origin. Authentication and audit headers are still per request.
+let couchDispatcher;
+const createDispatcher = () => new undici.Agent({ headersTimeout: 0, connectTimeout: 0, bodyTimeout: 0 });
+
 const setRequestDispatcher = (options) => {
   const proxy = options.proxy;
   delete options.proxy;
 
-  if (!proxy) {
-    options.dispatcher = new undici.Agent({
-      headersTimeout: 0,
-      connectTimeout: 0,
-      bodyTimeout: 0
-    });
-    return;
+  if (proxy) {
+    options.dispatcher = new undici.ProxyAgent(proxy);
+  } else if (isInternalRequest(options)) {
+    couchDispatcher = couchDispatcher || createDispatcher();
+    options.dispatcher = couchDispatcher;
+  } else {
+    options.dispatcher = createDispatcher();
   }
-
-  options.dispatcher = new undici.ProxyAgent(proxy);
 };
 
 const setRequestOptions = async (options) => {

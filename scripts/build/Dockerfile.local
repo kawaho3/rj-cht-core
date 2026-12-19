@@ -45,6 +45,7 @@ FROM application AS api
 
 COPY --from=build /usr/bin/xsltproc /usr/bin/xsltproc
 COPY --from=build --chown=node:node /service/api ./api
+COPY --from=build --chown=node:node /service/core/fhir ./core/fhir
 USER node
 ENTRYPOINT ["/bin/bash", "/service/api/docker-entrypoint.sh", "main"]
 

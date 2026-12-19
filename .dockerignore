@@ -5,6 +5,8 @@
 !/api/
 /api/tests/
 /api/build/static/webapp/service-worker.js
+!/core/fhir/
+!/core/fhir/**
 /*/.nyc_output/
 !/sentinel/
 /sentinel/tests/

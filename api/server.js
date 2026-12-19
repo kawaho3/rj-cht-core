@@ -109,6 +109,12 @@ process
 
   startupLog.complete();
   router = require('./src/routing');
+  try {
+    require('./src/controllers/fhir-bridge').start(server);
+  } catch {
+    logger.error('Cannot start the FHIR bridge. Check tenant, HTTPS origin and keys.');
+    process.exit(1);
+  }
   // Define error-handling middleware last.
   // http://expressjs.com/guide/error-handling.html
   app.use((err, req, res, next) => {

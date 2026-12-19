@@ -570,13 +570,13 @@ describe('R39-F02 dedicated zone', () => {
     try {
       expect((await request(job.id)).body.status).to.equal('accepted');
       expect((await upload()).status).to.equal('committed');
-      const current = await fs.open(archived, 'r');
-      try {
-        expect((await current.stat()).ino).to.equal((await original.stat()).ino);
-        expect(await current.readFile()).to.deep.equal(bytes);
-      } finally {
-        await current.close();
-      }
+      const identity = await original.stat();
+      expect(await original.readFile()).to.deep.equal(bytes);
+      // Compare the published directory entry to the still-open file without reopening by path.
+      const current = await fs.lstat(archived);
+      expect(current.isFile()).to.equal(true);
+      expect(current.dev).to.equal(identity.dev);
+      expect(current.ino).to.equal(identity.ino);
     } finally {
       await original.close();
     }

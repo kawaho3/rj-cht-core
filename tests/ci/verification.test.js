@@ -12,6 +12,19 @@ const rules = require('../../.github/rulesets/mandatory-quality.json');
 const workflow = name => read('.github/workflows/' + name + '.yml');
 const sha = 'f'.repeat(40);
 
+test('the required matrix owns both fresh installations and legacy entry points remain available on demand', () => {
+  const { features } = require('../../scripts/ci/feature-suites');
+  for (const [name, feature] of [['outpatient-first-boot', 'outpatient'], ['form-builder', 'studio']]) {
+    const manual = parse(workflow(name));
+    assert.deepEqual(Object.keys(manual.on), ['workflow_dispatch']);
+    const entry = features[feature];
+    assert.equal(entry.optional, undefined);
+    assert.ok(workflow(name).includes(entry.instance));
+    assert.ok(entry.mocha.length > 0);
+    assert.ok(entry.mocha.every(file => read(file).length > 0));
+  }
+});
+
 test('the contribution standard uses the same instructions, links and required fields everywhere', () => {
   const section = path => {
     return read(path).match(/<!-- verification-standard:start -->[\s\S]+?verification-standard:end -->/)[0];
@@ -94,6 +107,20 @@ test('mutating workflow triggers, required steps, guards or matrix coverage rais
     'run: echo done'), original.replace('if: always()', 'if: false'),
   original.replace("['107', 'latest']", "['latest']"), original.replace('    needs: [standalone,', '    needs: [')]) {
     assert.ok(inspectWorkflow(original, changed).length);
+  }
+});
+
+test('the final gate must consume the real dependency results, and must run on the intended runner', () => {
+  const original = workflow('build');
+  const substitute = original.replace('RESULTS: ${{ toJSON(needs) }}', 'RESULTS: "{}"');
+  assert.ok(inspectWorkflow(original, substitute).length);
+  assert.ok(inspectWorkflow(original, original.replace('runs-on: ubuntu-24.04', 'runs-on: self-hosted')).length);
+  const imitation = 'on: [pull_request]\njobs:\n  dummy:\n    name: PR quality gate\n    runs-on: ubuntu-latest\n' +
+    '    steps:\n      - run: echo done\n';
+  assert.ok(inspect('.github/workflows/unrelated.yaml', '', imitation, imitation).length);
+  for (const file of ['build', 'codeql', 'feature-quality', 'conventional-commits', 'zizmor']) {
+    const source = workflow(file);
+    assert.deepEqual(inspect('.github/workflows/' + file + '.yml', source, source, ''), []);
   }
 });
 

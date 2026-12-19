@@ -187,6 +187,9 @@ const inspectWorkflow = (before, after) => {
   for (const [id, job] of Object.entries(old.jobs)) {
     const updated = next.jobs[id];
     if (!updated || updated.if !== job.if || updated['continue-on-error'] !== job['continue-on-error'] ||
+      !same(job['runs-on'], updated['runs-on']) || !same(job.outputs, updated.outputs) ||
+      !same(job.with, updated.with) || !same(job.defaults, updated.defaults) ||
+      !same(job.env, updated.env) ||
       !same(job.needs, updated.needs) || !same(job.strategy?.matrix, updated.strategy?.matrix) ||
       updated.uses !== job.uses || updated.name !== job.name) {
       errors.push('removed or changed required job ' + id);
@@ -196,6 +199,7 @@ const inspectWorkflow = (before, after) => {
       const retained = updated.steps?.some(s => {
         const required = s.if === step.if && s['continue-on-error'] === step['continue-on-error'] &&
           s.shell === step.shell && s['working-directory'] === step['working-directory'] &&
+          same(step.env, s.env) && step.id === s.id &&
           Object.entries(step.with || {}).every(([key, value]) => same(s.with?.[key], value));
         return required && (step.uses ? s.uses?.split('@')[0] === step.uses.split('@')[0] : s.run === step.run);
       });
@@ -208,6 +212,14 @@ const inspectWorkflow = (before, after) => {
   return errors;
 };
 
+const reservedJobs = new Map([
+  ['PR quality gate', ['build', 'summary']],
+  ['Feature quality gate', ['feature-quality', 'gate']],
+  ['Review integrity', ['conventional-commits', 'lint_pr_title']],
+  ['Security quality gate', ['codeql', 'gate']],
+  ['zizmor', ['zizmor', 'zizmor']],
+]);
+
 const inspect = (path, before, after, added) => {
   const errors = [];
   const test = /(?:^|\/)(?:tests?\/.*|[^/]+[.-](?:spec|test))\.[cm]?[jt]sx?$/.test(path);
@@ -219,6 +231,14 @@ const inspect = (path, before, after, added) => {
   }
   if (test) {
     errors.push(...inspectTests(path, before, after));
+  }
+  if (/^\.github\/workflows\/[^/]+\.ya?ml$/.test(path) && after) {
+    for (const [id, job] of Object.entries(parse(after)?.jobs || {})) {
+      const owner = reservedJobs.get(job.name || id);
+      if (owner && (path !== '.github/workflows/' + owner[0] + '.yml' || id !== owner[1])) {
+        errors.push('required check name belongs to ' + owner[0] + '.yml');
+      }
+    }
   }
   if (workflow && (path.endsWith('ci-standalone-verify.yml') || 'merge_group' in (parse(before)?.on || {}))) {
     errors.push(...inspectWorkflow(before, after));

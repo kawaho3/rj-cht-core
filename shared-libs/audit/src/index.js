@@ -78,49 +78,60 @@ const rotate = async pages => {
   }
 };
 
-const append = async (entries, remaining) => {
-  const keys = entries.map(item => item.id);
+const append = async (batches, remaining) => {
+  const keys = [...batches.keys()];
   const { rows } = await db.allDocs({ keys, include_docs: true });
   const pages = [];
-  const current = entries.map((entry, index) => {
-    const doc = rows[index].doc || getAuditDoc(entry);
-    const full = doc.history.length >= MAX_HISTORY_LIMIT;
-    if (full) {
-      pages.push({ ...doc, _id: doc._id + ':' + doc.history.at(-1).rev, _rev: undefined });
+  const current = keys.map((id, index) => {
+    const doc = rows[index].doc || getAuditDoc({ id });
+    let history = [...doc.history];
+    for (const event of batches.get(id)) {
+      if (history.length >= MAX_HISTORY_LIMIT) {
+        pages.push({ ...doc, _id: doc._id + ':' + history.at(-1).rev, _rev: undefined, history });
+        history = [];
+      }
+      history.push(event);
     }
-    return { ...doc, history: full ? [entry.event] : [...doc.history, entry.event] };
+    return { ...doc, history };
   });
   if (pages.length) {
     await rotate(pages);
   }
   const results = await save(current);
-  const retry = entries.filter((entry, index) => conflicted(results[index]));
+  const retry = keys.filter((id, index) => conflicted(results[index]));
   if (retry.length) {
     if (!remaining) {
       throw new Error('Audit write conflict');
     }
-    await append(retry, remaining - 1);
+    await append(new Map(retry.map(id => [id, batches.get(id)])), remaining - 1);
   }
 };
 
 const write = async (auditQueue, requestMetadata) => {
-  const entries = auditQueue.filter(Boolean).map(item => ({
-    id: item.id, event: getAuditHistoryEntry(item, requestMetadata),
-  }));
-  if (!entries.length) {
+  // Replication can deliver multiple leaves of the same document in one request.
+  // Send a single CAS per id so these leaves do not conflict with one another.
+  const batches = new Map();
+  for (const item of auditQueue.filter(Boolean)) {
+    if (!batches.has(item.id)) {
+      batches.set(item.id, []);
+    }
+    batches.get(item.id).push(getAuditHistoryEntry(item, requestMetadata));
+  }
+  if (!batches.size) {
     return;
   }
   // Background callbacks overlap even for sequential HTTP writes. Serialize only
   // intersecting batches in this process. Other replicas still use CouchDB CAS.
-  const previous = new Set(entries.map(item => pending.get(item.id)).filter(Boolean));
-  const work = Promise.allSettled([...previous]).then(() => append(entries, 3));
-  entries.forEach(item => pending.set(item.id, work));
+  const keys = [...batches.keys()];
+  const previous = new Set(keys.map(id => pending.get(id)).filter(Boolean));
+  const work = Promise.allSettled([...previous]).then(() => append(batches, 3));
+  keys.forEach(id => pending.set(id, work));
   try {
     await work;
   } finally {
-    entries.forEach(item => {
-      if (pending.get(item.id) === work) {
-        pending.delete(item.id);
+    keys.forEach(id => {
+      if (pending.get(id) === work) {
+        pending.delete(id);
       }
     });
   }
@@ -140,10 +151,21 @@ const prepareBody = (monitoredUrl, requestBody, responseBody) => {
     requestBody = JSON.parse(requestBody);
   }
   if (requestBody.new_edits === false) {
+    // Replication responses may omit successful rows. Never infer success for
+    // an explicitly rejected id, or for a specific rejected conflicting leaf.
+    const rejected = new Map();
+    for (const row of responseBody || []) {
+      if (row.error) {
+        if (!rejected.has(row.id)) {
+          rejected.set(row.id, new Set());
+        }
+        rejected.get(row.id).add(row.rev || '*');
+      }
+    }
     return requestBody.docs.map(doc => ({
       id: doc._id,
       rev: doc._rev,
-      ok: true
+      ok: !rejected.get(doc._id)?.has('*') && !rejected.get(doc._id)?.has(doc._rev)
     }));
   }
 

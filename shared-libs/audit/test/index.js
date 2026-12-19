@@ -91,6 +91,30 @@ describe('Audit', () => {
       expect(pages.flat().map(entry => entry.request_id)).to.deep.equal(revisions);
     });
 
+    it('preserves all the revisions of one replicated document in a single bulk request', async () => {
+      const docs = Array.from({ length: 27 }, (_, i) => ({ _id: 'a', _rev: '2-' + i }));
+      db.allDocs.callsFake(({ keys }) => Promise.resolve({ rows: keys.map(key => ({ key })) }));
+      const request = { originalUrl: '/medic/_bulk_docs', method: 'POST', body: { new_edits: false, docs } };
+      await lib.expressCallback(request, [], { requestId: 'batch' });
+      expect(db.allDocs.firstCall.args[0].keys).to.deep.equal(['a']);
+      const writes = db.bulkDocs.args.flatMap(([batch]) => batch);
+      expect(writes.map(doc => doc._id)).to.deep.equal(['a:2-9', 'a:2-19', 'a']);
+      expect(writes.map(doc => doc.history.length)).to.deep.equal([10, 10, 7]);
+      expect(writes.flatMap(doc => doc.history.map(item => item.rev))).to.deep.equal(docs.map(doc => doc._rev));
+    });
+
+    it('excludes denied replication rows without losing accepted documents or sibling revisions', async () => {
+      const docs = [{ _id: 'a', _rev: '1-denied' }, { _id: 'b', _rev: '2-yes' },
+        { _id: 'b', _rev: '2-denied' }, { _id: 'c', _rev: '1-yes' }];
+      const errors = [{ id: 'a', error: 'forbidden' }, { id: 'b', rev: '2-denied', error: 'forbidden' }];
+      db.allDocs.callsFake(({ keys }) => Promise.resolve({ rows: keys.map(key => ({ key })) }));
+      const request = { originalUrl: '/medic/_bulk_docs', method: 'POST', body: { new_edits: false, docs } };
+      await lib.expressCallback(request, errors, { requestId: 'partial' });
+      expect(db.bulkDocs.callCount).to.equal(1);
+      expect(db.bulkDocs.firstCall.args[0].map(doc => [doc._id, doc.history[0].rev]))
+        .to.deep.equal([['b', '2-yes'], ['c', '1-yes']]);
+    });
+
     it('bounds retries and reports incomplete writes without blocking later requests', async () => {
       const log = sinon.stub(require('@medic/logger'), 'error');
       const save = () => record([{ ok: true, id: 'private', rev: '1-new' }]);

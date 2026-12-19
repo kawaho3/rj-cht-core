@@ -48,6 +48,8 @@ test('evidence binds the results to the PR head and preserves tracker issues', (
   const check = body => evidence({ body, head: { sha }, title: 'ci(#28): verify' }, template);
   const valid = completed();
   assert.deepEqual(check(valid), []);
+  assert.deepEqual(check(valid.replace('None', 'None.')), []);
+  assert.ok(check(valid.replace('None', 'None locally. External verification still required.')).length);
   for (const body of [template, valid.replace(sha, 'b'.repeat(40)), valid.replace('Refs #28', 'Fixes #20'),
     valid.replace('None', 'provider unavailable'), valid.replace('- [x] I ', '- [ ] I '),
     valid.replace('node --test |', ' |'), valid.replace('npm run check:pr', 'TBD'),

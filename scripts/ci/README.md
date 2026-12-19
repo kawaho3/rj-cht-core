@@ -50,6 +50,12 @@ Read the [mandatory guide](../../docs/feature-verification.md) and [checklist](P
 
 ### Enforcement on main
 
+The unverified items field accepts only `None` or `None.` once every required outcome is verified. A local pass with an outstanding provider or deployment requirement keeps the PR open.
+
+The [request budget](../../api/src/middleware/request-budget.js) limits each network peer to 1,200 requests per second per API process. It leaves space for a 512-read batch and browser assets. The separate login limits remain in effect. Keep the API behind CHT nginx, which appends its peer to the forwarded address chain. Shared gateways may need capacity planning. Test bursts and recovery with `UNIT_TEST_ENV=1 ./node_modules/.bin/mocha --fail-zero --forbid-only --forbid-pending api/tests/mocha/middleware/request-budget.spec.js`.
+
+The audit regression runs 27 writes against a single record and verifies every revision across three pages. It also checks two writers racing to rotate a page. Run `UNIT_TEST_ENV=1 ./node_modules/.bin/mocha --fail-zero --forbid-only --forbid-pending shared-libs/audit/test/index.js`. Audit writes can outlive the HTTP response. Investigate audit failure logs, check database health and reconcile missing entries before declaring recovery. An in-process queue cannot recover work lost on termination.
+
 The rule targets only main. Require an up-to-date PR, resolved conversations, an independent approval that expires on new commits, no bypass, no branch deletion or force pushes and five checks from GitHub Actions. Check that another reviewer with write access is available before enabling mandatory approval. In Settings → Rules → Rulesets import the combined definition or add the same checks to the active branch rule. Inspect existing settings before applying changes. A repository administrator can create the ruleset once and confirm effective checks.
 
 ```bash

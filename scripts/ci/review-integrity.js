@@ -48,8 +48,11 @@ const evidence = ({ body, head, title }, template) => {
     errors.push('Rerun and update Tested commit to the current full head SHA');
   }
   if (!/\b(?:npm|node|npx|git|bash|docker|make|python3|\.\/scripts)\s+\S+/.test(values[1][0]) ||
-    !/\d/.test(values[2][0]) || !/^none\b/i.test(values[5][0] || '')) {
-    errors.push('Supply an executable command, counts and complete all required verification');
+    !/\d/.test(values[2][0])) {
+    errors.push('Supply an executable command and measured counts');
+  }
+  if (!/^none\.?$/i.test(values[5][0] || '')) {
+    errors.push('Outstanding verification. Record the owner and keep this PR open until every requirement passes');
   }
   for (const label of rows) {
     const line = text.split('\n').find(s => s.startsWith('| ' + label + ' |'));

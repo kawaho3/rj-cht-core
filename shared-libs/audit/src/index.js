@@ -2,6 +2,8 @@ const environment = require('@medic/environment');
 const PouchDB = require('pouchdb-core');
 PouchDB.plugin(require('pouchdb-adapter-http'));
 const { DOC_IDS } = require('@medic/constants');
+const logger = require('@medic/logger');
+const { isDeepStrictEqual } = require('node:util');
 
 const MAX_HISTORY_LIMIT = 10;
 
@@ -47,30 +49,81 @@ const getAuditHistoryEntry = ({ rev }, requestMetadata) => ({
   service: environment.getService(),
 });
 
-const write = async (auditQueue, requestMetadata) => {
-  auditQueue = auditQueue.filter(Boolean);
+const pending = new Map();
+const conflicted = result => result?.status === 409 || result?.error === 'conflict';
 
-  if (!auditQueue.length) {
+const save = async docs => {
+  const results = await db.bulkDocs(docs);
+  if (results?.length !== docs.length || docs.some((doc, index) => {
+    const result = results[index];
+    return !conflicted(result) && (!result?.ok || !result.rev || result.id !== doc._id);
+  })) {
+    throw new Error('Unconfirmed audit write');
+  }
+  return results;
+};
+
+// Publish the previous page before replacing the active history. A competing
+// writer can already have published it, in which case verify the exact entries.
+const rotate = async pages => {
+  const results = await save(pages);
+  const duplicates = pages.filter((page, index) => conflicted(results[index]));
+  if (duplicates.length) {
+    const { rows } = await db.allDocs({ keys: duplicates.map(page => page._id), include_docs: true });
+    for (const [index, page] of duplicates.entries()) {
+      if (!isDeepStrictEqual(rows[index]?.doc?.history, page.history)) {
+        throw new Error('Audit history mismatch');
+      }
+    }
+  }
+};
+
+const append = async (entries, remaining) => {
+  const keys = entries.map(item => item.id);
+  const { rows } = await db.allDocs({ keys, include_docs: true });
+  const pages = [];
+  const current = entries.map((entry, index) => {
+    const doc = rows[index].doc || getAuditDoc(entry);
+    const full = doc.history.length >= MAX_HISTORY_LIMIT;
+    if (full) {
+      pages.push({ ...doc, _id: doc._id + ':' + doc.history.at(-1).rev, _rev: undefined });
+    }
+    return { ...doc, history: full ? [entry.event] : [...doc.history, entry.event] };
+  });
+  if (pages.length) {
+    await rotate(pages);
+  }
+  const results = await save(current);
+  const retry = entries.filter((entry, index) => conflicted(results[index]));
+  if (retry.length) {
+    if (!remaining) {
+      throw new Error('Audit write conflict');
+    }
+    await append(retry, remaining - 1);
+  }
+};
+
+const write = async (auditQueue, requestMetadata) => {
+  const entries = auditQueue.filter(Boolean).map(item => ({
+    id: item.id, event: getAuditHistoryEntry(item, requestMetadata),
+  }));
+  if (!entries.length) {
     return;
   }
-
-  const ids = auditQueue.map((auditRecord) => auditRecord.id);
-  const existingAuditDocs = (await db.allDocs({ keys: ids, include_docs: true }));
-  const newAuditDocs = [];
-
-  auditQueue.forEach((audit, idx) => {
-    const auditDoc = existingAuditDocs.rows[idx].doc || getAuditDoc(audit);
-    if (auditDoc.history.length >= MAX_HISTORY_LIMIT) {
-      const oldRev = auditDoc.history.at(-1).rev;
-      newAuditDocs.push({ ...auditDoc, _id: `${auditDoc._id}:${oldRev}`, _rev: undefined });
-      auditDoc.history = [];
-    }
-
-    auditDoc.history.push(getAuditHistoryEntry(audit, requestMetadata));
-    newAuditDocs.push(auditDoc);
-  });
-  // todo handle conflicts?
-  await db.bulkDocs(newAuditDocs);
+  // Background callbacks overlap even for sequential HTTP writes. Serialize only
+  // intersecting batches in this process. Other replicas still use CouchDB CAS.
+  const previous = new Set(entries.map(item => pending.get(item.id)).filter(Boolean));
+  const work = Promise.allSettled([...previous]).then(() => append(entries, 3));
+  entries.forEach(item => pending.set(item.id, work));
+  try {
+    await work;
+  } finally {
+    entries.forEach(item => {
+      if (pending.get(item.id) === work) {
+        pending.delete(item.id);
+      }
+    });
+  }
 };
 
 const recordAudit = async (body, requestMetadata) => {
@@ -182,8 +235,16 @@ const recordArchiving = async (ids, date) => {
   }
 };
 
+// The proxy may finish the client response before this callback completes.
+// Log a redacted failure even for detached callers. Awaiters still get the rejection.
+const observed = callback => (...args) => {
+  const result = callback(...args);
+  result.catch(() => logger.error('Audit write failed. Check audit database health and reconcile missing entries.'));
+  return result;
+};
+
 module.exports = {
-  fetchCallback,
-  expressCallback,
+  fetchCallback: observed(fetchCallback),
+  expressCallback: observed(expressCallback),
   recordArchiving,
 };

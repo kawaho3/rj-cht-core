@@ -6,7 +6,7 @@ Follow the [mandatory guide](../../docs/feature-verification.md) and [issue #28]
 - [ ] Reproduce the failure, verify the fix, test invalid input, concurrency and recovery as applicable.
 - [ ] Run required and feature-specific commands on the tested SHA. Review skipped or missing tests, changed assertions, scanner findings and coverage.
 - [ ] Update contracts, user documentation and rollback steps. Verify defaults, existing data, compatibility and real-world behavior.
-- [ ] Fill in every evidence field and table row in the PR template. Use a reason for inapplicable cases. Record external checks and the responsible owner.
+- [ ] Fill in every evidence field and table row in the PR template. Explain inapplicable cases. In the unverified items field, name every outstanding check and its owner. Use exactly `None` only after all required evidence is available.
 - [ ] Require the current checks and review. After merging verify main and update only the associated issue or feature checkbox.
 
 Developers and AI agents follow [tracker #1](https://github.com/kawaho3/rj-cht-core/issues/1). Read the feature issue, existing branches, reviews and the first failing log. Use the existing PR for follow-up fixes. Write down the expected saved record, visible output and access rules before changing the code.

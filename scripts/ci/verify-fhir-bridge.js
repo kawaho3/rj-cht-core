@@ -14,6 +14,28 @@ const origin = 'https://localhost:8443';
 const peers = new Set();
 const p95 = timings => timings.sort((a, b) => a - b)[Math.ceil(timings.length * 0.95) - 1];
 
+const verifyBatch = (events, ack, cursor, start) => {
+  assert.equal(events.length, 50, 'Missing subscriber');
+  return events.map(({ frame, at }) => {
+    assert.equal(frame.cursor, cursor);
+    assert.equal(frame.audit_checksum, ack.audit_checksum);
+    // The reference frame is also applied and decoded against the expected monthly report.
+    assert.deepEqual(frame, events[0].frame, 'Subscriber delta differs');
+    assert(Number.isFinite(at) && at >= start, 'Invalid delivery timing');
+    return at - start;
+  });
+};
+
+const measurements = (times, catchup) => {
+  assert.equal(times.length, 2000, 'Incomplete propagation run');
+  assert.equal(catchup.length, 10, 'Incomplete reconnect run');
+  assert([...times, ...catchup].every(ms => Number.isFinite(ms) && ms >= 0), 'Invalid timing');
+  const propagation = p95(times);
+  const reconnect = Math.max(...catchup);
+  assert(propagation < 45 && reconnect < 250, 'Local latency exceeded the R39-F03 budget');
+  return { p95_ms: propagation, slowest_reconnect_ms: reconnect };
+};
+
 const run = async () => {
   const { RJ_FHIR_CLIENT: root, RJ_FHIR_COOKIE: cookie, RJ_FHIR_USER: name, RJ_FHIR_TENANT_ID: tenant } = process.env;
   assert.equal(tenant, 'synthetic');
@@ -58,11 +80,7 @@ const run = async () => {
     const change = codec.prepare(report(index), replica, state);
     const start = performance.now();
     const [ack, events] = await Promise.all([send(options, change), Promise.all(updates)]);
-    for (const { frame, at } of events) {
-      assert.equal(frame.cursor, index + 1);
-      assert.equal(frame.audit_checksum, ack.audit_checksum);
-      times.push(at - start);
-    }
+    times.push(...verifyBatch(events, ack, index + 1, start));
     state = apply(state, events[0].frame);
     assert.deepEqual(codec.decode(state, dataSet, period, 'dhis2'), report(index));
   }
@@ -77,20 +95,21 @@ const run = async () => {
   }
   assert.deepEqual(await request(options, '/' + id), state);
   assert.deepEqual(codec.decode(state, dataSet, period, 'fhir'), toFHIR(report(40)));
-  const propagation = p95(times);
-  const reconnect = Math.max(...catchup);
   console.log(JSON.stringify({
-    sessions: sessions.length, updates: times.length, p95_ms: propagation,
-    reconnects: catchup.length, slowest_reconnect_ms: reconnect,
+    sessions: sessions.length, updates: times.length, reconnects: catchup.length,
+    ...measurements(times, catchup),
   }));
-  assert(propagation < 45 && reconnect < 250, 'Local latency exceeded the R39-F03 budget');
 };
 
-run().catch(err => {
-  console.error('Local verification failed', err.code || err.name, err.status || '');
-  process.exitCode = 1;
-}).finally(() => {
-  for (const peer of peers) {
-    peer.terminate();
-  }
-});
+if (require.main === module) {
+  run().catch(err => {
+    console.error('Local verification failed', err.code || err.name, err.status || '');
+    process.exitCode = 1;
+  }).finally(() => {
+    for (const peer of peers) {
+      peer.terminate();
+    }
+  });
+}
+
+module.exports = { verifyBatch, measurements };

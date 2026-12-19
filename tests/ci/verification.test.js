@@ -12,16 +12,6 @@ const rules = require('../../.github/rulesets/mandatory-quality.json');
 const workflow = name => read('.github/workflows/' + name + '.yml');
 const sha = 'f'.repeat(40);
 
-test('Dependabot uses a supported cooldown for GitHub Actions', () => {
-  const { updates } = parse(read('.github/dependabot.yml'));
-  const actions = updates.filter(entry => entry['package-ecosystem'] === 'github-actions');
-  assert.ok(actions.length);
-  for (const { cooldown } of actions) {
-    assert.ok(cooldown['default-days'] >= 7);
-    assert.deepEqual(Object.keys(cooldown).filter(key => key.startsWith('semver-')), []);
-  }
-});
-
 test('the contribution standard uses the same instructions, links and required fields everywhere', () => {
   const section = path => {
     return read(path).match(/<!-- verification-standard:start -->[\s\S]+?verification-standard:end -->/)[0];
@@ -188,4 +178,14 @@ test('dependency risk compares the advisory, location and severity and rejects i
   assert.equal(findings(report('high', 2)).difference(before).size, 1);
   assert.throws(() => findings({ error: 'registry unavailable' }), /complete npm audit/);
   assert.throws(() => findings({ ...report('critical', 1), vulnerabilities: {} }), /complete npm audit/);
+});
+
+test('Dependabot uses a supported cooldown for GitHub Actions', () => {
+  const { updates } = parse(read('.github/dependabot.yml'));
+  const actions = updates.filter(entry => entry['package-ecosystem'] === 'github-actions');
+  assert.ok(actions.length);
+  for (const { cooldown } of actions) {
+    assert.ok(cooldown['default-days'] >= 7);
+    assert.deepEqual(Object.keys(cooldown).filter(key => key.startsWith('semver-')), []);
+  }
 });

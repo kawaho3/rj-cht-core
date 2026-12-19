@@ -27,3 +27,10 @@ test('delivery budgets require complete measurements and enforce both strict bou
   times.fill(45, 1899);
   assert.throws(() => measurements(times, reconnects), /latency exceeded/);
 });
+
+test('a failed latency check still reports the two numeric metrics', () => {
+  const reports = [];
+  const record = metrics => reports.push(metrics);
+  assert.throws(() => measurements(Array(2000).fill(46), Array(10).fill(110), record), /latency exceeded/);
+  assert.deepEqual(reports, [{ p95_ms: 46, slowest_reconnect_ms: 110 }]);
+});

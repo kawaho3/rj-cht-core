@@ -67,14 +67,16 @@ Run the following commands from the repository root. Protect decoded output as s
 ```bash
 bridge() { node scripts/fhir/bridge.js "$@"; }
 bridge prepare /private/report.json > /private/pending.json
-bridge push /private/pending.json
+bridge push - < /private/pending.json
 bridge snapshot Set00000001 202604 > /private/last.json
 bridge read Set00000001 202604 fhir > /private/observations.json
 bridge read Set00000001 202604 dhis2 > /private/aggregate.json
 bridge watch Set00000001 202604 fhir
 ```
 
-For the next change, run `bridge prepare /private/report.json /private/last.json` and save the new packet. `bridge delete` accepts the same inputs and targets only the supplied cells. `bridge source /private/filter.json /private/last.json` prepares a packet from the CHT DHIS2 export. Omit the snapshot on first use. The filter is `{"version":1,"dataSet":"Set00000001","period":"202604","orgUnit":"Org00000001"}`. Configure CHT's DHIS dataset, target mappings and contact org units before using this option. This endpoint reads authorized aggregates over TLS for client sealing. Sentinel must have processed pending changes and the underlying data must remain stable during the export.
+Use `-` with redirected standard input for `push` and `source`. Both commands limit input to 192 KiB. For the next change, run `bridge prepare /private/report.json /private/last.json` and save the new packet. `bridge delete` accepts the same inputs and targets only the supplied cells.
+
+Run `bridge source - /private/last.json < /private/filter.json` to prepare a packet from the CHT DHIS2 export. Omit the snapshot on first use. The filter is `{"version":1,"dataSet":"Set00000001","period":"202604","orgUnit":"Org00000001"}`. Configure CHT's DHIS dataset, target mappings and contact org units before using this option. This endpoint reads authorized aggregates over TLS for client sealing. Sentinel must have processed pending changes and the underlying data must remain stable during the export.
 
 ## Transport, conflict handling and recovery
 

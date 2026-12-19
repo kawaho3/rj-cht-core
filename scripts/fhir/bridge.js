@@ -112,6 +112,20 @@ const watch = async (options, id, initial, onUpdate, signal) => {
   return state;
 };
 
+// Network commands accept only an explicit, bounded stream. They never open a caller-selected
+// file for upload. A snapshot for preparing the next delta stays local.
+const readInput = async marker => {
+  check(marker === '-' && !process.stdin.isTTY, 'PIPE_INPUT_REQUIRED');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += chunk.length;
+    check(size <= 192 * 1024, 'INPUT_TOO_LARGE');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+};
+
 const run = async () => {
   const [command, input, second, format] = process.argv.slice(2);
   const { RJ_FHIR_CLIENT: root, RJ_FHIR_ORIGIN: origin, RJ_FHIR_COOKIE: cookie,
@@ -122,11 +136,12 @@ const run = async () => {
   const options = { origin, cookie, ca: read('https-ca.crt') };
   const codec = createCodec({ tenant, name, exporter: read('r08-exporter.key'), signer: read('r08.key') });
   if (command === 'push') {
-    return print(await send(options, codec.verifyPacket(json(input))));
+    return print(await send(options, codec.verifyPacket(await readInput(input))));
   }
   if (['prepare', 'delete', 'source'].includes(command)) {
-    const source = json(input);
-    const report = command === 'source' ? await request(options, '/source', filters(source)) : source;
+    const report = command === 'source'
+      ? await request(options, '/source', filters(await readInput(input)))
+      : json(input);
     const packet = codec.prepare(report, replica, second && apply(null, json(second)), command === 'delete');
     return print(packet);
   }

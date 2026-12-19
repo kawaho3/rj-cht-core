@@ -26,14 +26,16 @@ const verifyBatch = (events, ack, cursor, start) => {
   });
 };
 
-const measurements = (times, catchup) => {
+const measurements = (times, catchup, report = () => {}) => {
   assert.equal(times.length, 2000, 'Incomplete propagation run');
   assert.equal(catchup.length, 10, 'Incomplete reconnect run');
   assert([...times, ...catchup].every(ms => Number.isFinite(ms) && ms >= 0), 'Invalid timing');
   const propagation = p95(times);
   const reconnect = Math.max(...catchup);
+  const metrics = { p95_ms: propagation, slowest_reconnect_ms: reconnect };
+  report(metrics);
   assert(propagation < 45 && reconnect < 250, 'Local latency exceeded the R39-F03 budget');
-  return { p95_ms: propagation, slowest_reconnect_ms: reconnect };
+  return metrics;
 };
 
 const run = async () => {
@@ -95,10 +97,9 @@ const run = async () => {
   }
   assert.deepEqual(await request(options, '/' + id), state);
   assert.deepEqual(codec.decode(state, dataSet, period, 'fhir'), toFHIR(report(40)));
-  console.log(JSON.stringify({
-    sessions: sessions.length, updates: times.length, reconnects: catchup.length,
-    ...measurements(times, catchup),
-  }));
+  measurements(times, catchup, metrics => console.log(JSON.stringify({
+    sessions: sessions.length, updates: times.length, reconnects: catchup.length, ...metrics,
+  })));
 };
 
 if (require.main === module) {

@@ -550,14 +550,20 @@ describe('R39-F03 FHIR and DHIS2 bridge', () => {
     }
   });
 
-  it('rejects untrusted local files before opening an HTTP request', async function() {
-    this.timeout(15000);
-    const file = path.join(directory, 'untrusted.json');
+  const runCli = async (args, input = '') => {
     const env = {
       ...process.env, RJ_FHIR_CLIENT: directory, RJ_FHIR_USER: keys.name, RJ_FHIR_COOKIE: keys.name,
       RJ_FHIR_TENANT_ID: keys.tenant, RJ_FHIR_ORIGIN: options.origin, RJ_FHIR_REPLICA: replica,
     };
     const cli = require.resolve('../../../../scripts/fhir/bridge');
+    const result = promisify(execFile)(process.execPath, [cli, ...args], { env, timeout: 5000 });
+    result.child.stdin.end(input);
+    return JSON.parse((await result).stdout);
+  };
+
+  it('rejects untrusted local files before opening an HTTP request', async function() {
+    this.timeout(15000);
+    const file = path.join(directory, 'untrusted.json');
     const attempts = sinon.spy();
     server.on('request', attempts);
     try {
@@ -568,10 +574,12 @@ describe('R39-F03 FHIR and DHIS2 bridge', () => {
         ['push', { ...packet, body: { ...packet.body, extra: 'private' } }],
         ['source', { version: 1, dataSet, orgUnit, period, extra: 'private' }],
       ]) {
-        fs.writeFileSync(file, JSON.stringify(input));
-        await expect(promisify(execFile)(process.execPath, [cli, command, file], { env, timeout: 4000 }))
-          .to.be.rejectedWith('operation unconfirmed');
+        await expect(runCli([command, '-'], JSON.stringify(input))).to.be.rejectedWith('operation unconfirmed');
       }
+      fs.writeFileSync(file, JSON.stringify(packet));
+      await expect(runCli(['push', file])).to.be.rejectedWith('operation unconfirmed');
+      const oversized = JSON.stringify(packet) + ' '.repeat(192 * 1024);
+      await expect(runCli(['push', '-'], oversized)).to.be.rejectedWith('operation unconfirmed');
       expect(attempts.callCount).to.equal(0);
       expect(docs.size).to.equal(0);
     } finally {
@@ -579,24 +587,39 @@ describe('R39-F03 FHIR and DHIS2 bridge', () => {
     }
   });
 
+  it('requests only a validated source filter on stdin and seals the CHT result locally', async function() {
+    this.timeout(10000);
+    const row = { _id: 'facility', dhis: { dataSet, orgUnit } };
+    const definition = { id: 'count', dhis: { dataSet, dataElement } };
+    sinon.stub(require('../../../src/config'), 'get').returns({
+      dhis_data_sets: [{ id: dataSet }], tasks: { targets: { items: [definition] } },
+    });
+    db.sentinel.get.withArgs(SENTINEL_METADATA.TRANSITIONS_SEQ).resolves({ value: '21-ABC' });
+    sinon.stub(db.medic, 'changes').resolves({ results: [], last_seq: '21-ABC' });
+    sinon.stub(db.medic, 'query').resolves({ rows: [{ doc: row }] });
+    const targets = [{ id: 'count', value: { total: 9 } }];
+    const all = sinon.stub(db.medic, 'allDocs');
+    all.onFirstCall().resolves({ rows: [{ doc: { owner: row._id, targets } }] });
+    all.onSecondCall().resolves({ rows: [{ doc: row }] });
+    const filter = { version: 1, dataSet, orgUnit, period };
+    const sealed = await runCli(['source', '-'], JSON.stringify(filter));
+    expect(docs.size).to.equal(0);
+    expect(codec.verifyPacket(sealed)).to.deep.equal(sealed);
+    await submit(sealed);
+    expect(codec.decode(await get(), dataSet, period, 'dhis2')).to.deep.equal(data(9));
+  });
+
   it('prepares offline, retries the same file and exports the result in either format from the CLI', async function() {
     this.timeout(15000);
     const file = path.join(directory, 'input.json');
     const outbox = path.join(directory, 'pending.json');
-    const env = {
-      ...process.env, RJ_FHIR_CLIENT: directory, RJ_FHIR_USER: keys.name, RJ_FHIR_COOKIE: keys.name,
-      RJ_FHIR_TENANT_ID: keys.tenant, RJ_FHIR_ORIGIN: options.origin, RJ_FHIR_REPLICA: replica,
-    };
-    const run = async (...args) => {
-      const cli = require.resolve('../../../../scripts/fhir/bridge');
-      const result = await promisify(execFile)(process.execPath, [cli, ...args], { env, timeout: 5000 });
-      return JSON.parse(result.stdout);
-    };
+    const run = (...args) => runCli(args);
     fs.writeFileSync(file, JSON.stringify(data(11)));
     const prepared = await run('prepare', file);
     fs.writeFileSync(outbox, JSON.stringify(prepared));
-    const result = await run('push', outbox);
-    expect(await run('push', outbox)).to.deep.equal(result);
+    const push = () => runCli(['push', '-'], fs.readFileSync(outbox));
+    const result = await push();
+    expect(await push()).to.deep.equal(result);
     expect(await run('read', dataSet, period, 'fhir')).to.deep.equal(toFHIR(data(11)));
     expect(await run('read', dataSet, period, 'dhis2')).to.deep.equal(data(11));
     expect(await run('snapshot', dataSet, period)).to.deep.equal(await get());

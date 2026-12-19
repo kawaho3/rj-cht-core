@@ -1,17 +1,7 @@
 name: Form studio
 
 on:
-  push:
-    paths:
-      - 'scripts/form-builder/**'
-      - '.github/workflows/form-builder.yml'
-  pull_request:
-    branches: [main]
-    paths:
-      - 'scripts/form-builder/**'
-      - '.github/workflows/form-builder.yml'
-      - 'api/src/services/generate-xform.js'
-      - 'shared-libs/transitions/src/transitions/conditional_alerts.js'
+  # The mandatory feature matrix runs both specs and the same clean installation.
   workflow_dispatch:
 
 permissions:

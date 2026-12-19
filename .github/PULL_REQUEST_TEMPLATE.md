@@ -46,6 +46,8 @@ Failure reproduced:
 Rollout and rollback:
 Unverified items:
 
+<!-- Use exactly None only when all requirements are verified. Otherwise name the outstanding checks and owners. -->
+
 <!-- Give a reason for each inapplicable case, identify the owner of outstanding work and use only redacted results. -->
 
 | Acceptance criterion or prior defect | Test or command | Expected result | Actual result and count |

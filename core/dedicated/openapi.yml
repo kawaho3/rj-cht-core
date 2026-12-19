@@ -1,0 +1,215 @@
+openapi: 3.0.3
+info:
+  title: RJ CHT Core dedicated zone
+  version: 1.0.0
+  description: HTTPS control plane for internal.core.v1.DedicatedZone.Transfer in zone.proto.
+servers:
+  - url: https://localhost:8443
+security:
+  - session: []
+  - basic: []
+paths:
+  /api/v2/rj_cht_core/dedicated-hipaa-phi-isolated-vpc-zone:
+    post:
+      operationId: submitDedicatedZoneJob
+      summary: Reserve a transfer for a signed manifest or replay its receipt
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$'
+      requestBody:
+        required: true
+        description: Up to 2048 uncompressed bytes. Send the encrypted file over mTLS gRPC.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Manifest'
+      responses:
+        '202':
+          description: Accepted for transfer, including an unfinished replay
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '200':
+          description: Previously committed receipt
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '400':
+          description: Invalid key or manifest
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Another manifest used this key or the installed XForm revision differs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: Manifest too large
+        '415':
+          description: Unsupported encoding
+        '500':
+          $ref: '#/components/responses/Integrity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v2/rj_cht_core/dedicated-hipaa-phi-isolated-vpc-zone/{id}:
+    get:
+      operationId: getDedicatedZoneJob
+      summary: Verify and return the authenticated owner's last durable receipt
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Digest'
+      responses:
+        '200':
+          description: Last verified state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Unknown or inaccessible receipt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/Integrity'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: AuthSession
+    basic:
+      type: http
+      scheme: basic
+  headers:
+    Location:
+      description: Path to the receipt
+      schema:
+        type: string
+  responses:
+    Unauthorized:
+      description: A CHT session or credentials are required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: HTTPS, authorization or trusted R08 attestation required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Integrity:
+      description: Receipt failed audit verification
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: Retain the sealed file and retry the original manifest and key
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            enum: [15]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Digest:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
+    Manifest:
+      type: object
+      additionalProperties: false
+      required: [version, encryption, form_id, form_rev, bytes, sha256, attestation]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        encryption:
+          type: string
+          enum: [R08_OPENMLS_1]
+        form_id:
+          type: string
+          pattern: '^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}$'
+        form_rev:
+          type: string
+          pattern: '^[1-9][0-9]{0,9}-[a-f0-9]{32}$'
+        bytes:
+          type: integer
+          minimum: 64
+          maximum: 16777216
+        sha256:
+          $ref: '#/components/schemas/Digest'
+        attestation:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{86}$'
+          description: Unpadded base64url Ed25519 signature over the canonical statement
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [version, event, id, status, received, sha256, audit_checksum]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        event:
+          type: string
+          enum: [com.vitatalent.r39.dedicated_hipaa_phi_isolated_vpc_zone.v1]
+        id:
+          $ref: '#/components/schemas/Digest'
+        status:
+          type: string
+          enum: [accepted, committed]
+        received:
+          type: integer
+          minimum: 0
+          maximum: 16777216
+        sha256:
+          $ref: '#/components/schemas/Digest'
+        audit_checksum:
+          $ref: '#/components/schemas/Digest'
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, retryable, degraded_fallback_used, correlation_id]
+      properties:
+        code:
+          type: string
+        retryable:
+          type: boolean
+        degraded_fallback_used:
+          type: boolean
+        correlation_id:
+          type: string

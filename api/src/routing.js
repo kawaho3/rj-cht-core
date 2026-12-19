@@ -46,6 +46,7 @@ const { people, places } = require('@medic/contacts')(config, db, dataContext);
 const upgrade = require('./controllers/upgrade');
 const settings = require('./controllers/settings');
 const bulkDocs = require('./controllers/bulk-docs');
+const dedicatedZone = require('./controllers/dedicated-zone');
 const monitoring = require('./controllers/monitoring');
 const africasTalking = require('./controllers/africas-talking');
 const rapidPro = require('./controllers/rapidpro');
@@ -277,6 +278,8 @@ app.use(compression({
     return compression.filter(req, res);
   }
 }));
+
+app.use('/api/v2/rj_cht_core/dedicated-hipaa-phi-isolated-vpc-zone', dedicatedZone.route);
 
 app.get('/.well-known/assetlinks.json', wellKnownController.assetlinks);
 

@@ -1,0 +1,233 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private three-AZ CHT tenant network and encrypted archive for internal.core.v1.
+Parameters:
+  Tenant:
+    Type: String
+    AllowedPattern: '^[a-z0-9][a-z0-9_-]{0,62}$'
+    Description: Opaque deployment identifier. Do not enter patient or organizational details.
+Resources:
+  Zone:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.87.0.0/16
+      EnableDnsHostnames: false
+      EnableDnsSupport: false
+      Tags:
+        - Key: Tenant
+          Value: !Ref Tenant
+  PrivateRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Zone
+  Client:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Private administration clients
+      VpcId: !Ref Zone
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          DestinationSecurityGroupId: !Ref Workload
+        - IpProtocol: tcp
+          FromPort: 50051
+          ToPort: 50051
+          DestinationSecurityGroupId: !Ref Workload
+  Workload:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Dedicated tenant CHT nodes
+      VpcId: !Ref Zone
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 2049
+          ToPort: 2049
+          DestinationSecurityGroupId: !Ref Storage
+  Storage:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Private EFS mount targets
+      VpcId: !Ref Zone
+      # Suppress the implicit allow-all egress rule. Responses are stateful.
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 127.0.0.1/32
+  HttpsIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref Workload
+      SourceSecurityGroupId: !Ref Client
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+  TransferIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref Workload
+      SourceSecurityGroupId: !Ref Client
+      IpProtocol: tcp
+      FromPort: 50051
+      ToPort: 50051
+  NfsIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref Storage
+      SourceSecurityGroupId: !Ref Workload
+      IpProtocol: tcp
+      FromPort: 2049
+      ToPort: 2049
+  CouchIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref Workload
+      SourceSecurityGroupId: !Ref Workload
+      IpProtocol: tcp
+      FromPort: 5984
+      ToPort: 5984
+  CouchEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref Workload
+      DestinationSecurityGroupId: !Ref Workload
+      IpProtocol: tcp
+      FromPort: 5984
+      ToPort: 5984
+  DiscoveryIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref Workload
+      SourceSecurityGroupId: !Ref Workload
+      IpProtocol: tcp
+      FromPort: 4369
+      ToPort: 4369
+  DiscoveryEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref Workload
+      DestinationSecurityGroupId: !Ref Workload
+      IpProtocol: tcp
+      FromPort: 4369
+      ToPort: 4369
+  DistributionIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref Workload
+      SourceSecurityGroupId: !Ref Workload
+      IpProtocol: tcp
+      FromPort: 9100
+      ToPort: 9100
+  DistributionEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref Workload
+      DestinationSecurityGroupId: !Ref Workload
+      IpProtocol: tcp
+      FromPort: 9100
+      ToPort: 9100
+  Archive:
+    Type: AWS::EFS::FileSystem
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Encrypted: true
+      BackupPolicy:
+        Status: ENABLED
+      FileSystemTags:
+        - Key: Tenant
+          Value: !Ref Tenant
+      FileSystemPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: 'elasticfilesystem:Client*'
+            Resource: '*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+          - Effect: Deny
+            Principal: '*'
+            Action: elasticfilesystem:ClientRootAccess
+            Resource: '*'
+  ArchiveAccess:
+    Type: AWS::EFS::AccessPoint
+    Properties:
+      FileSystemId: !Ref Archive
+      PosixUser:
+        Uid: '1000'
+        Gid: '1000'
+      RootDirectory:
+        Path: !Sub '/archive/${Tenant}'
+        CreationInfo:
+          OwnerUid: '1000'
+          OwnerGid: '1000'
+          Permissions: '0700'
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Zone
+      AvailabilityZone: !Select [0, !GetAZs '']
+      CidrBlock: 10.87.0.0/24
+      MapPublicIpOnLaunch: false
+  RoutesA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetA
+      RouteTableId: !Ref PrivateRoutes
+  MountA:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: !Ref Archive
+      SubnetId: !Ref SubnetA
+      SecurityGroups: [!Ref Storage]
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Zone
+      AvailabilityZone: !Select [1, !GetAZs '']
+      CidrBlock: 10.87.1.0/24
+      MapPublicIpOnLaunch: false
+  RoutesB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetB
+      RouteTableId: !Ref PrivateRoutes
+  MountB:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: !Ref Archive
+      SubnetId: !Ref SubnetB
+      SecurityGroups: [!Ref Storage]
+  SubnetC:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Zone
+      AvailabilityZone: !Select [2, !GetAZs '']
+      CidrBlock: 10.87.2.0/24
+      MapPublicIpOnLaunch: false
+  RoutesC:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref SubnetC
+      RouteTableId: !Ref PrivateRoutes
+  MountC:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: !Ref Archive
+      SubnetId: !Ref SubnetC
+      SecurityGroups: [!Ref Storage]
+Outputs:
+  VpcId:
+    Value: !Ref Zone
+  ClientSecurityGroup:
+    Value: !Ref Client
+  WorkloadSecurityGroup:
+    Value: !Ref Workload
+  FileSystem:
+    Value: !Ref Archive
+  AccessPoint:
+    Value: !Ref ArchiveAccess
+  Subnets:
+    Value: !Join [',', [!Ref SubnetA, !Ref SubnetB, !Ref SubnetC]]
+  MountTargetIPs:
+    Value: !Join [',', [!GetAtt MountA.IpAddress, !GetAtt MountB.IpAddress, !GetAtt MountC.IpAddress]]

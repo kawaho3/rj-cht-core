@@ -107,6 +107,13 @@ process
     logger.error('%o', err);
   }
 
+  try {
+    await require('./src/controllers/dedicated-zone').start();
+  } catch {
+    logger.error('Cannot start dedicated zone. Check its private storage, certificates and configuration.');
+    process.exit(1);
+  }
+
   startupLog.complete();
   router = require('./src/routing');
   // Define error-handling middleware last.

@@ -168,9 +168,15 @@ describe('R39-F02 dedicated zone', () => {
     expect(stored).to.include({ type: schema.TYPE, tenant_id: config.tenant, idempotency_key: manifest.key });
     expect(JSON.stringify(stored)).not.to.include('operator');
     const archived = path.join(config.vault, result.id + '.mls');
-    expect((await fs.readFile(archived)).equals(bytes)).to.equal(true);
-    expect((await fs.stat(archived)).mode % 0o1000).to.equal(0o600);
-    await fs.writeFile(archived, Buffer.alloc(bytes.length));
+    const handle = await fs.open(archived, 'r+');
+    try {
+      expect(await handle.readFile()).to.deep.equal(bytes);
+      expect((await handle.stat()).mode % 0o1000).to.equal(0o600);
+      const damaged = Buffer.alloc(bytes.length);
+      expect((await handle.write(damaged, 0, damaged.length, 0)).bytesWritten).to.equal(bytes.length);
+    } finally {
+      await handle.close();
+    }
     await expect(upload()).to.be.rejectedWith('ARCHIVE_INTEGRITY');
   });
 
@@ -255,6 +261,10 @@ describe('R39-F02 dedicated zone', () => {
     }
     await fs.writeFile(path.join(root, 'client.key'), config.key, { mode: 0o600 });
     const input = path.join(root, 'manifest.json');
+    const invalid = path.join(root, 'invalid.json');
+    const malformed = structuredClone(manifest);
+    malformed.payload.extra = 'synthetic field that must stay local';
+    await fs.writeFile(invalid, JSON.stringify(malformed));
     await fs.writeFile(input, JSON.stringify(manifest));
     const script = require.resolve('../../../../scripts/phi/transfer');
     const settings = {
@@ -264,6 +274,17 @@ describe('R39-F02 dedicated zone', () => {
       },
       timeout: 12000,
     };
+    const received = sinon.spy();
+    server.on('request', received);
+    try {
+      await expect(promisify(execFile)(process.execPath, [script, invalid, file], settings))
+        .to.be.rejectedWith('Transfer unconfirmed');
+      expect(received.callCount).to.equal(0);
+      expect(auth.getUserCtx.callCount).to.equal(0);
+      expect(db.sentinel.put.callCount).to.equal(0);
+    } finally {
+      server.off('request', received);
+    }
     const { stdout } = await promisify(execFile)(process.execPath, [script, input, file], settings);
     const result = JSON.parse(stdout.trim().split('\n').at(-1));
     expect(result).to.deep.equal((await request(result.id)).body);
@@ -545,11 +566,20 @@ describe('R39-F02 dedicated zone', () => {
       pending.restore();
     }
     const archived = path.join(config.vault, job.id + '.mls');
-    const original = await fs.stat(archived);
-    expect((await request(job.id)).body.status).to.equal('accepted');
-    expect((await upload()).status).to.equal('committed');
-    expect((await fs.stat(archived)).ino).to.equal(original.ino);
-    expect(await fs.readFile(archived)).to.deep.equal(bytes);
+    const original = await fs.open(archived, 'r');
+    try {
+      expect((await request(job.id)).body.status).to.equal('accepted');
+      expect((await upload()).status).to.equal('committed');
+      const current = await fs.open(archived, 'r');
+      try {
+        expect((await current.stat()).ino).to.equal((await original.stat()).ino);
+        expect(await current.readFile()).to.deep.equal(bytes);
+      } finally {
+        await current.close();
+      }
+    } finally {
+      await original.close();
+    }
     expect(db.sentinel.put.callCount).to.equal(2);
     expect((await fs.readdir(config.vault)).some(name => name.endsWith('.part'))).to.equal(false);
   });

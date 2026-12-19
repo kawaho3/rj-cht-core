@@ -19,7 +19,7 @@ const statement = (tenant, user, key, payload) => Buffer.from(JSON.stringify([
   payload.bytes, payload.sha256,
 ]));
 
-const parse = (config, user, key, body) => {
+const validateManifest = (key, body) => {
   const keys = ['version', 'encryption', 'form_id', 'form_rev', 'bytes', 'sha256', 'attestation'];
   if (typeof key !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(key) ||
       !body || typeof body !== 'object' || Object.keys(body).length !== keys.length ||
@@ -30,12 +30,17 @@ const parse = (config, user, key, body) => {
       typeof body.attestation !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(body.attestation)) {
     fail(400, 'INVALID_MANIFEST');
   }
-  const proof = Buffer.from(body.attestation, 'base64url');
-  if (proof.toString('base64url') !== body.attestation ||
-      !crypto.verify(null, statement(config.tenant, user, key, body), config.verifier, proof)) {
+  return Object.fromEntries(keys.map(field => [field, body[field]]));
+};
+
+const parse = (config, user, key, body) => {
+  const fields = validateManifest(key, body);
+  const proof = Buffer.from(fields.attestation, 'base64url');
+  if (proof.toString('base64url') !== fields.attestation ||
+      !crypto.verify(null, statement(config.tenant, user, key, fields), config.verifier, proof)) {
     fail(403, 'R08_PROOF_REQUIRED');
   }
-  return Object.fromEntries(keys.map(field => [field, body[field]]));
+  return fields;
 };
 
 // RFC 9420 MLS 1.0 PrivateMessage. Check the wire envelope in place, without decoding
@@ -73,4 +78,6 @@ const checkEnvelope = (block, total) => {
   }
 };
 
-module.exports = { EVENT, TYPE, BLOCK, MAX_BYTES, digest, sign, fail, statement, parse, checkEnvelope };
+module.exports = {
+  EVENT, TYPE, BLOCK, MAX_BYTES, digest, sign, fail, statement, validateManifest, parse, checkEnvelope,
+};

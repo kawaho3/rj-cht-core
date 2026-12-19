@@ -7,7 +7,9 @@ const path = require('node:path');
 const https = require('node:https');
 const grpc = require('@grpc/grpc-js');
 const loader = require('@grpc/proto-loader');
-const { BLOCK, EVENT, digest } = require('../../core/dedicated/dedicated_hipaa_phi_isolated_vpc_zone_schema');
+const {
+  BLOCK, EVENT, digest, validateManifest,
+} = require('../../core/dedicated/dedicated_hipaa_phi_isolated_vpc_zone_schema');
 
 const endpoint = '/api/v2/rj_cht_core/dedicated-hipaa-phi-isolated-vpc-zone';
 const definition = loader.loadSync(path.resolve(__dirname, '../../core/dedicated/zone.proto'), {
@@ -117,10 +119,13 @@ const transfer = async (options, receipt, filename, progress, expectedBytes) => 
 };
 
 const upload = async (options, manifest, filename, progress = () => {}) => {
+  // Never forward extra fields from a local file. The server separately verifies the signed proof.
+  const key = manifest.key;
+  const payload = validateManifest(key, manifest.payload);
   for (let attempt = 0; ; attempt++) {
     try {
-      const receipt = await submit(options, manifest);
-      return await transfer(options, receipt, filename, progress, manifest.payload.bytes);
+      const receipt = await submit(options, { key, payload });
+      return await transfer(options, receipt, filename, progress, payload.bytes);
     } catch (err) {
       const transient = err.status === 429 || err.status >= 500 ||
         [grpc.status.RESOURCE_EXHAUSTED, grpc.status.UNAVAILABLE].includes(err.code);

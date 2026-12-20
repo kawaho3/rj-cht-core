@@ -13,10 +13,10 @@ const ABORT_AFTER_MS = 2000;
 const WATCH_MS = 65000;
 const POLL_INTERVAL_MS = 2000;
 
-const replicationGetIds = (username) => utils.request({
+const replicationGetIds = (username, timeout = ABORT_AFTER_MS) => utils.request({
   path: '/api/v1/replication/get-ids',
   auth: { username, password },
-  signal: AbortSignal.timeout(ABORT_AFTER_MS),
+  signal: AbortSignal.timeout(timeout),
 });
 
 const facility = placeFactory.place().build({ type: CONTACT_TYPES.DISTRICT_HOSPITAL });
@@ -49,8 +49,7 @@ const hasCountLog = async (username) => {
   }
 };
 
-// this test is ignored in CI, due to a 60s required wait period
-// to run this test, run the wdio replication suite locally.
+// Run in the dedicated replication job so stopping Nouveau cannot disrupt parallel browser tests.
 describe('replication limit log on aborted requests @docker', () => {
   before(async () => {
     await utils.saveDocs([facility, mathilPlace, mathilContact]);
@@ -67,10 +66,13 @@ describe('replication limit log on aborted requests @docker', () => {
 
   it('should not register a doc count when the client aborts the request', async () => {
     await utils.stopService('nouveau');
-    // The client gives up while couchdb is still waiting on nouveau.
-    await expect(replicationGetIds('mathil')).to.be.rejectedWith();
-    // Bring nouveau back so the un-cancelled server-side chain resolves and would write the log.
-    await utils.startService('nouveau');
+    try {
+      // A permission error or malformed request must not count as a successful timeout test.
+      const failure = await expect(replicationGetIds('mathil')).to.be.rejectedWith();
+      expect(failure.name).to.equal('TimeoutError');
+    } finally {
+      await utils.startService('nouveau');
+    }
 
     const deadline = Date.now() + WATCH_MS;
     while (Date.now() < deadline) {
@@ -78,5 +80,15 @@ describe('replication limit log on aborted requests @docker', () => {
       expect(await hasCountLog('mathil')).to.equal(false);
       await utils.delayPromise(POLL_INTERVAL_MS);
     }
+    expect(await hasCountLog('mathil')).to.equal(false);
+
+    // A stalled index can also suppress the count forever. Require a real, complete follow-up pull.
+    const { doc_ids_revs: revisions } = await replicationGetIds('mathil', 15000);
+    const contact = await utils.getDoc(mathilContact._id);
+    const matches = revisions.filter(row => row.id === contact._id);
+    expect(matches).to.deep.equal([{ id: contact._id, rev: contact._rev }]);
+    const log = await utils.logsDb.get(countLogId('mathil'));
+    expect(log.user).to.equal('mathil');
+    expect(log.count).to.be.at.least(revisions.length);
   });
 });

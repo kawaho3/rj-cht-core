@@ -32,10 +32,15 @@ const languageDisplayed = async (code) => {
 };
 
 const selectLanguage = async (element, code) => {
+  const field = element === defaultLanguageDropdown ? 'locale' : 'locale_outgoing';
   await element().selectByAttribute('value', `string:${code}`);
   await submitButton().click();
   await $('.loader.inline').waitForDisplayed({reverse: true});
-  const newLanguage = await $(`[value="string:${code}"]`);
+  // Both controls contain the same option values. Check the persisted setting and the specific control.
+  await browser.waitUntil(async () => (await utils.getSettings())[field] === code, {
+    timeoutMsg: 'The selected language was not persisted in ' + field,
+  });
+  const newLanguage = await element().$(`[value="string:${code}"]`);
   return await newLanguage.isSelected();
 };
 

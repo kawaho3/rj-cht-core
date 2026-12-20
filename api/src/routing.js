@@ -66,6 +66,7 @@ const faviconController = require('./controllers/favicon');
 const replicationLimitLogController = require('./controllers/replication-limit-log');
 const replicationFailureLogController = require('./controllers/replication-failure-log');
 const replicationHealthController = require('./controllers/replication-health');
+const { registerProdRoutes } = require('./routes/prod/register-prod-routes');
 const wellKnownController = require('./controllers/well-known');
 const workspaces = require('./controllers/workspaces');
 const connectedUserLog = require('./middleware/connected-user-log').log;
@@ -1155,5 +1156,7 @@ proxyForAuth.on('proxyRes', (proxyRes, req, res) => {
 
 proxyForAuth.on('proxyRes', infodoc.update);
 proxy.on('proxyRes', infodoc.update);
+
+registerProdRoutes(app);
 
 module.exports = app;

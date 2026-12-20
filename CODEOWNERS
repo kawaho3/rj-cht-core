@@ -1,0 +1,8 @@
+# Protected Engineering Governance & Security Paths
+/.github/workflows/ @kawaho3
+/scripts/ci/ @kawaho3
+/ci/ @kawaho3
+/docs/engineering/ @kawaho3
+/api/src/middleware/fail-closed-auth-guard.js @kawaho3
+/AGENTS.md @kawaho3
+/CONTRIBUTING.md @kawaho3

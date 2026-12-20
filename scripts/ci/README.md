@@ -48,6 +48,10 @@ Run the same instance command with `payments`, `sync` or `archive` when present.
 
 Read the [mandatory guide](../../docs/feature-verification.md) and [checklist](PR_CHECKLIST.md). The [combined ruleset](../../.github/rulesets/mandatory-quality.json) supersedes the two individual examples. Keep unrelated branch requirements in force.
 
+Run `node --test tests/ci/verification.test.js` after changing test discovery. A previous comparison missed an extra checkout input that could run the base revision. It also allowed a workspace test command to be replaced, a browser suite to disappear, and an assertion to compare a field with itself. The policy now compares action inputs, retained step order, immutable pins, workspace commands, runner filters and suite membership. Adding a spec in a new browser directory requires registering it in an active suite. The default Chrome matrix must select every tracked default browser spec, and every pattern must match. Stage new files first.
+
+The slow interrupted pull appears in both the general exclusion list and the dedicated replication list. Comparing filenames alone missed removal from the latter. Check the suite that actually runs each case. When changing browser settings, read back the saved setting for each specific control and restore the original user state. When creating an account, match its exact identifier and both documents. For a simulated outage, verify the intended failure and a later successful, durable operation.
+
 ### Enforcement on main
 
 The unverified items field accepts only `None` or `None.` once every required outcome is verified. A local pass with an outstanding provider or deployment requirement keeps the PR open.

@@ -1,6 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
+const { execFileSync } = require('node:child_process');
+const { matchesGlob } = require('node:path/posix');
 const { parse } = require('yaml');
 const { evidence, fields, rows, inspect, inspectWorkflow } = require('../../scripts/ci/review-integrity');
 const { verify } = require('../../scripts/ci/api-contract');
@@ -122,6 +124,70 @@ test('the final gate must consume the real dependency results, and must run on t
     const source = workflow(file);
     assert.deepEqual(inspect('.github/workflows/' + file + '.yml', source, source, ''), []);
   }
+});
+
+test('required steps keep the candidate checkout, input values, execution order and pinned sources', () => {
+  const source = workflow('conventional-commits');
+  const review = parse(source);
+  const steps = review.jobs.lint_pr_title.steps;
+  const reversed = structuredClone(review);
+  reversed.jobs.lint_pr_title.steps.reverse();
+  for (const changed of [source.replace('fetch-depth: 0', 'fetch-depth: 0\n          ref: main'),
+    source.replace(steps[0].uses, 'actions/checkout@main'), 'env: { CI: false }\n' + source,
+    JSON.stringify(reversed)]) {
+    assert.ok(inspectWorkflow(source, changed).length, changed.slice(0, 80));
+  }
+  const updated = source.replace(steps[0].uses, 'actions/checkout@' + 'a'.repeat(40));
+  assert.deepEqual(inspectWorkflow(source, updated), []);
+});
+
+test('the interrupted pull remains in replication even though the standard suite excludes it', () => {
+  const path = 'tests/integration/specs.js';
+  const source = read(path);
+  const slow = "    'tests/integration/api/controllers/replication-limit-log-abort.spec.js',";
+  assert.notEqual(source.indexOf(slow), source.lastIndexOf(slow));
+  const dropped = source.slice(0, source.lastIndexOf(slow)) + source.slice(source.lastIndexOf(slow) + slow.length);
+  assert.ok(inspect(path, source, dropped, '').length);
+  const extra = source.replace('replication: [', "replication: [\n    'tests/integration/extra.spec.js',");
+  assert.deepEqual(inspect(path, source, extra, extra), []);
+  const config = 'tests/integration/.mocharc-replication.js';
+  const runner = read(config);
+  assert.ok(inspect(config, runner, runner.replace('.replication,', '.base,'), '').length);
+  assert.ok(inspect(config, runner, runner.replace('...baseConfig,', "...baseConfig, grep: 'simple',"), '').length);
+});
+
+test('preserve browser suites, test commands in workspaces and the real expected result', () => {
+  const suites = 'tests/e2e/default/suites.js';
+  const source = read(suites);
+  const users = "'./users/**/*.wdio-spec.js',";
+  assert.ok(source.includes(users));
+  assert.ok(inspect(suites, source, source.replace(users, ''), '').length);
+  const pkg = 'webapp/package.json';
+  const scripts = read(pkg);
+  assert.ok(inspect(pkg, scripts, scripts.replace('ng test webapp', 'echo done'), '').length);
+  assert.deepEqual(inspect(pkg, scripts, scripts, ''), []);
+  const spec = 'api/tests/role.spec.js';
+  const good = "it('reads a role', () => expect(saved.role).to.equal('admin'));";
+  const tautology = good.replace("'admin'", 'saved.role');
+  assert.ok(inspect(spec, good, tautology, tautology).length);
+  assert.deepEqual(inspect(spec, good, good.replace("'admin'", 'input.role'), ''), []);
+});
+
+test('every tracked default browser spec is selected by the current Chrome build matrix', () => {
+  const { suites } = require('../e2e/default/suites');
+  const matrix = parse(workflow('build')).jobs.tests.strategy.matrix;
+  const active = matrix.include
+    .filter(row => row.cmd === 'ci-webdriver-default' && row['chrome-version'] === 'latest')
+    .map(row => row.suite);
+  assert.deepEqual(active.sort(), Object.keys(suites).sort());
+  const root = 'tests/e2e/default/';
+  const files = execFileSync('git', ['ls-files', '-z', '--', root], { encoding: 'utf8' }).split('\0')
+    .filter(path => path.endsWith('.wdio-spec.js')).map(path => path.slice(root.length));
+  const patterns = active.flatMap(name => suites[name]);
+  const selected = (file, pattern) => matchesGlob(file, pattern.replace(/^\.\//, ''));
+  assert.ok(files.length > 0);
+  assert.deepEqual(files.filter(file => !patterns.some(pattern => selected(file, pattern))), []);
+  assert.deepEqual(patterns.filter(pattern => !files.some(file => selected(file, pattern))), []);
 });
 
 test('deleted tests, lost assertions, literal success, pending options and blank cases fail', () => {

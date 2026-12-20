@@ -130,7 +130,10 @@ const analyze = (path, text) => {
           active.precise++;
         }
         const actual = args[0]?.getText();
-        if (actual === 'true' || (args.length > 1 && actual === args[1].getText()) ||
+        const selfMatcher = ts.isCallExpression(chain) && ts.isPropertyAccessExpression(chain.expression) &&
+          /^(?:eql|equal|equals|eq|toBe|toEqual|toStrictEqual)$/.test(chain.expression.name.text) &&
+          chain !== node && actual && actual === chain.arguments[0]?.getText();
+        if (selfMatcher || actual === 'true' || (args.length > 1 && actual === args[1].getText()) ||
           (assertionName === 'expect' && args.length && ts.isLiteralExpression(args[0]))) {
           errors.push('constant or self-comparison assertion');
         }
@@ -172,12 +175,48 @@ const inspectTests = (path, before, after) => {
   return errors;
 };
 
+// Compare static suite registrations without loading any code from the PR. The same path can
+// occur in both an exclusion list and a mandatory suite, so retain its full property path.
+const selection = (path, text) => {
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const entries = new Set();
+  const filters = [];
+  const visit = (node, keys) => {
+    if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
+      const key = node.name.text || node.name.getText();
+      keys = [...keys, key];
+      const value = node.initializer;
+      if (/^(?:ignore|exclude|allIgnore|grep|invert|fgrep)$/.test(key) ||
+        (/^(?:spec|specs|suites)$/.test(key) && (!value ||
+          (!ts.isArrayLiteralExpression(value) && !ts.isObjectLiteralExpression(value))))) {
+        filters.push([keys, value?.getText()]);
+      }
+    }
+    if (ts.isStringLiteralLike(node) && ts.isArrayLiteralExpression(node.parent)) {
+      const suiteList = /\/(?:suites|specs)\.js$/.test(path) || keys.includes('suites') ||
+        keys.includes('specs') || keys.includes('spec');
+      if (suiteList) {
+        entries.add(JSON.stringify([...keys, node.text]));
+        if (node.text.startsWith('!')) {
+          filters.push([keys, node.text]);
+        }
+      }
+    }
+    ts.forEachChild(node, child => visit(child, keys));
+  };
+  visit(source, []);
+  return { entries, filters };
+};
+
 const inspectWorkflow = (before, after) => {
   const old = parse(before) || { jobs: {} };
   const next = parse(after);
   const errors = [];
   if (!next?.jobs || !next.on) {
     return ['missing workflow or triggers'];
+  }
+  if (!same(old.env, next.env) || !same(old.defaults, next.defaults)) {
+    errors.push('changed workflow environment or execution defaults');
   }
   for (const event of Object.keys(old.on || {})) {
     if (!(event in next.on) || !same(old.on[event], next.on[event])) {
@@ -195,17 +234,28 @@ const inspectWorkflow = (before, after) => {
       errors.push('removed or changed required job ' + id);
       continue;
     }
+    let cursor = 0;
     for (const step of job.steps || []) {
-      const retained = updated.steps?.some(s => {
+      const index = updated.steps?.findIndex((s, i) => {
+        if (i < cursor) {
+          return false;
+        }
         const required = s.if === step.if && s['continue-on-error'] === step['continue-on-error'] &&
           s.shell === step.shell && s['working-directory'] === step['working-directory'] &&
-          same(step.env, s.env) && step.id === s.id &&
-          Object.entries(step.with || {}).every(([key, value]) => same(s.with?.[key], value));
-        return required && (step.uses ? s.uses?.split('@')[0] === step.uses.split('@')[0] : s.run === step.run);
+          same(step.env, s.env) && step.id === s.id && same(step.with, s.with);
+        if (!required || !step.uses) {
+          return required && s.run === step.run;
+        }
+        // Allow a pin refresh, while preserving the action and forbidding mutable refs.
+        const pin = /@[a-f0-9]{40}$/i;
+        return s.uses === step.uses || (pin.test(step.uses) && pin.test(s.uses) &&
+          s.uses.replace(pin, '') === step.uses.replace(pin, ''));
       });
-      if (!retained) {
+      if (index === undefined || index < 0) {
         errors.push('removed or changed mandatory step in ' + id + ' ' +
           (step.name || step.run?.slice(0, 40)));
+      } else {
+        cursor = index + 1;
       }
     }
   }
@@ -231,6 +281,13 @@ const inspect = (path, before, after, added) => {
   }
   if (test) {
     errors.push(...inspectTests(path, before, after));
+  }
+  if (before && /(?:^|\/)(?:wdio\.conf|suites|specs|\.mocharc[^/]*)\.js$/.test(path)) {
+    const prior = selection(path, before);
+    const current = selection(path, after);
+    if (!same(prior.filters, current.filters) || [...prior.entries].some(entry => !current.entries.has(entry))) {
+      errors.push('removed a test registration or changed a runner filter');
+    }
   }
   if (/^\.github\/workflows\/[^/]+\.ya?ml$/.test(path) && after) {
     for (const [id, job] of Object.entries(parse(after)?.jobs || {})) {
@@ -268,18 +325,20 @@ const inspect = (path, before, after, added) => {
       errors.push('changed coverage exclusions');
     }
   }
-  if (path === 'package.json') {
-    const scripts = JSON.parse(after).scripts;
-    for (const [key, value] of Object.entries(JSON.parse(before).scripts)) {
+  const manifest = /(?:^|\/)package\.json$/.test(path);
+  if (manifest && before) {
+    const scripts = JSON.parse(after || '{}').scripts || {};
+    for (const [key, value] of Object.entries(JSON.parse(before).scripts || {})) {
       if (/^(check:|test|unit|ci-|lint|wdio|integration|build)/.test(key) &&
-        scripts[key] !== value && !scripts[key]?.startsWith(value + ' && ')) {
+        scripts[key] !== value && (!scripts[key]?.startsWith(value + ' && ') ||
+          /\|\||[;\n]/.test(scripts[key].slice(value.length)))) {
         errors.push('removed or replaced verification command ' + key);
       }
     }
   }
   const disabled = /^\s*(?:continue-on-error:\s*true|set \+e|if:\s*(?:\$\{\{\s*)?false)/m.test(added);
   const ignored = /\|\|\s*(?:true|:|exit 0)\s*$/m.test(added);
-  if ((ciScript || path.startsWith('.github/workflows/') || path === 'package.json') && (disabled || ignored)) {
+  if ((ciScript || path.startsWith('.github/workflows/') || manifest) && (disabled || ignored)) {
     errors.push('suppressed CI failure');
   }
   if (/\.[cm]?[jt]sx?$/.test(path) && /(?:\/\/|\/\*)\s*(?:eslint-disable|@ts-(?:ignore|nocheck)|(?:istanbul|c8) ignore)/

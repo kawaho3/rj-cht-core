@@ -1807,6 +1807,11 @@ const collectLogs = (container, ...regex) => {
     return matches;
   };
 
+  collect.cancel = () => {
+    clearTimeout(timeout);
+    killSpawnedProcess(proc);
+  };
+
   return firstLineReceivedPromise.then(() => collect);
 };
 

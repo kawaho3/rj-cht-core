@@ -410,27 +410,66 @@ describe('server', () => {
         expect(haproxyRequests[6]).to.include(`medic-test-user-${offlineUser.username}-meta/_security`);
       });
 
+      // A collector starts with --tail=1 and can include the previous meta request.
+      // Both streams must contain the current write before inspecting the exact sequence.
+      const proxyTrace = (id, api, proxy) => {
+        const lines = api.filter(line => line.includes('/' + id));
+        const reqID = getReqId(lines[0] || '');
+        const requests = reqID ? proxy.filter(line => getReqId(line) === reqID) : [];
+        return { lines, reqID, requests };
+      };
+
+      it('ignores the previous meta request and incomplete proxy traces', () => {
+        const old = 'aaaaaaaaaaaa';
+        const current = 'bbbbbbbbbbbb';
+        const api = ['RES: ' + old + ' PUT /user-meta/', 'REQ: ' + current + ' PUT /user-meta/the_doc-new'];
+        const proxy = [' ' + old + ' /_session', ' ' + current + ' /_session'];
+        const pending = proxyTrace('the_doc-new', api, proxy);
+        expect(pending.reqID).to.equal(current);
+        expect(pending.requests).to.deep.equal([proxy[1]]);
+        expect(proxyTrace('the_doc-missing', api, proxy).requests).to.deep.equal([]);
+        api.push('RES: ' + current + ' PUT /user-meta/the_doc-new');
+        proxy.push(' ' + current + ' /user-meta/the_doc-new');
+        const complete = proxyTrace('the_doc-new', api, proxy);
+        expect(complete.lines).to.deep.equal(api.slice(1));
+        expect(complete.requests).to.deep.equal(proxy.slice(1));
+      });
+
       it('should propagate ID via proxy', async () => {
-        const collectApiLogs = await utils.collectApiLogs(/meta/);
+        const id = 'the_doc-' + require('node:crypto').randomUUID();
+        const collectApiLogs = await utils.collectApiLogs(/the_doc-/);
         const collectHaproxyLogs = await utils.collectHaproxyLogs(/.*/);
+        try {
+          const result = await utils.request({
+            path: `/medic-user-${offlineUser.username}-meta/${id}`,
+            method: 'PUT',
+            body: { _id: id, value: true },
+            ...reqOptions,
+          });
+          expect(result.ok).to.equal(true);
+          expect(result.id).to.equal(id);
 
-        await utils.request({
-          path: `/medic-user-${offlineUser.username}-meta/the_doc`,
-          method: 'PUT',
-          body: { _id: 'the_doc', value: true },
-          ...reqOptions,
-        });
-        await utils.delayPromise(500); // wait for everything to get logged
+          const deadline = Date.now() + 10000;
+          let trace;
+          do {
+            const [api, proxy] = await Promise.all([collectApiLogs(), collectHaproxyLogs()]);
+            trace = proxyTrace(id, api, proxy);
+            if (trace.lines.length >= 2 && trace.requests.length >= 2) {
+              break;
+            }
+            await utils.delayPromise(50);
+          } while (Date.now() < deadline);
 
-        const apiLogs = (await collectApiLogs()).filter(log => log.length);
-        const haproxyLogs = (await collectHaproxyLogs()).filter(log => log.length);
-
-        const reqID = getReqId(apiLogs[0]);
-
-        const haproxyRequests = haproxyLogs.filter(entry => getReqId(entry) === reqID);
-        expect(haproxyRequests.length).to.equal(2);
-        expect(haproxyRequests[0]).to.include('_session');
-        expect(haproxyRequests[1]).to.include(`/medic-test-user-${offlineUser.username}-meta/the_doc`);
+          const { lines, reqID, requests: haproxyRequests } = trace;
+          expect(reqID).to.match(/^[0-9a-f]{12}$/);
+          expect(lines.map(getReqId)).to.deep.equal([reqID, reqID]);
+          expect(haproxyRequests.length).to.equal(2);
+          expect(haproxyRequests[0]).to.include('_session');
+          expect(haproxyRequests[1]).to.include(`/medic-test-user-${offlineUser.username}-meta/${id}`);
+        } finally {
+          collectApiLogs.cancel();
+          collectHaproxyLogs.cancel();
+        }
       });
     });
 

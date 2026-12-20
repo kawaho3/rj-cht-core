@@ -12,6 +12,7 @@ const path = require('path');
 const auth = require('./auth');
 const prometheusMiddleware = require('prometheus-api-metrics');
 const rateLimiterMiddleware = require('./middleware/rate-limiter');
+const requestBudget = require('./middleware/request-budget');
 const logger = require('@medic/logger');
 const audit = require('@medic/audit');
 const isClientHuman = require('./is-client-human');
@@ -210,6 +211,7 @@ app.use(
     ':res[content-length] :response-time ms'
   )
 );
+app.use(requestBudget);
 app.use(rateLimiterMiddleware);
 app.use(jsonQueryParser);
 app.use((req, res, next) => {

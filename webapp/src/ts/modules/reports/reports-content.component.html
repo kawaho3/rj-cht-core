@@ -59,6 +59,10 @@
       </div>
 
       <div class="details" *ngIf="selection.expanded">
+        <mm-visit-payment
+          *ngIf="!selectMode && selection.doc?.fields?.payment_requested === 'yes'"
+          [visitId]="selection.doc._id">
+        </mm-visit-payment>
         <mm-report-pdf
           *ngIf="!selectMode && selection.formatted?.form"
           [report]="selection.formatted"

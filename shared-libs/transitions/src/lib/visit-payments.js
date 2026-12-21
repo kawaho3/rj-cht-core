@@ -34,6 +34,16 @@ const matchesLinkOptions = (mode, { upi_link = false, accept_partial = false }) 
   return (upi_link === upi || upi_link === String(upi)) && (accept_partial === false || accept_partial === 'false');
 };
 
+const validCheckout = (mode, url) => {
+  if (typeof url !== 'string' || url.length > 256 || /\s/.test(url)) {
+    return false;
+  }
+  if (mode === 'sandbox') {
+    return /^http:\/\/127\.0\.0\.1:9090\/pay\/plink_[a-zA-Z0-9]+$/.test(url);
+  }
+  return ['test', 'live'].includes(mode) && /^https:\/\/rzp\.io\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+$/.test(url);
+};
+
 const eligible = (doc, rule) => Boolean(
   rule && !rule.disable && typeof rule.form === 'string' && rule.form &&
   Number.isSafeInteger(rule.amount_paise) && rule.amount_paise >= 100 &&
@@ -47,4 +57,6 @@ const eligible = (doc, rule) => Boolean(
 const matchesVisit = (order, doc, rule) => eligible(doc, rule) && order.visit_id === doc._id &&
   order.form === doc.form && order.amount === rule.amount_paise;
 
-module.exports = { merchant, reference, documentId, eligible, matchesVisit, usesUpi, matchesLinkOptions, saveOrder };
+module.exports = {
+  validCheckout, merchant, reference, documentId, eligible, matchesVisit, usesUpi, matchesLinkOptions, saveOrder,
+};

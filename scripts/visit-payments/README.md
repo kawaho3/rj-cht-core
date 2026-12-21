@@ -59,3 +59,18 @@ curl -fsS --user admin "$base/api/v1/visit-payments/$visit"
 ## Disable or roll back
 
 Set `transitions.visit_payment.disable` to `true` to stop new orders and hide pending links. Previously shared URLs may remain active. Cancel those links at Razorpay or wait for settlement while the webhook stays available. After reconciliation, remove the transition entry before deploying an older version, remove the provider webhook, clear the five environment variables and restart the services. Preserve the ledger for reconciliation and retention requirements. No existing visit needs migration.
+
+### Verify the report view
+
+Use an eligible synthetic report with payment_requested set to yes. In Reports,
+a database administrator can request the status and amount explicitly. The
+screen cancels pending requests when switching reports. Only pending orders
+with renewed eligibility and a validated provider link expose checkout.
+No payment status or checkout URL is added to the offline report. Refresh after
+a network interruption or callback. The sandbox loopback link is for the local
+exercise only and is intentionally absent from the production browser view.
+
+With test-mode credentials only, compare the captured amount and order revision
+before and after replay and restart. Record counts and mode only. Redact payment
+IDs, account details, signatures, callback payloads and short URLs. Keep live
+creation disabled until the operator signs off on reconciliation.

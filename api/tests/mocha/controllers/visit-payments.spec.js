@@ -1,5 +1,6 @@
+const PouchDB = require('pouchdb-core').plugin(require('pouchdb-adapter-memory'));
 const express = require('express');
-const { createHmac } = require('node:crypto');
+const { createHmac, randomUUID } = require('node:crypto');
 const sinon = require('sinon');
 const { expect } = require('chai');
 const auth = require('../../../src/auth');
@@ -104,6 +105,38 @@ describe('Visit payment API', () => {
     expect((await request()).data).not.to.have.property('short_url');
     order.account_id = 'other';
     expect((await request()).status).to.equal(404);
+  });
+
+  it('withholds corrupted checkout links even after a successful database read', async () => {
+    for (const url of ['https://rzp.io/a?next=x', 'https://rzp.io/../a', 'https://rzp.io/a\n',
+      'http://127.0.0.1:9090/pay/plink_1', 'https://rzp.io/' + 'x'.repeat(257), 'https://rzp.io@example.com/pay']) {
+      order.short_url = url;
+      expect((await request()).data).not.to.have.property('short_url');
+    }
+  });
+
+  it('persists one revision under concurrent signed delivery through HTTP and PouchDB', async () => {
+    const store = new PouchDB(randomUUID(), { adapter: 'memory' });
+    try {
+      const seed = { ...order };
+      delete seed._rev;
+      await store.put(seed);
+      db.sentinel.get.callsFake(id => store.get(id));
+      db.sentinel.put.callsFake(doc => store.put(doc));
+      const results = await Promise.all(Array.from({ length: 6 }, () => submit(event())));
+      expect(results.filter(r => r.data.applied)).to.have.length(1);
+      expect(results.filter(r => r.data.applied === false && r.status === 200)).to.have.length(5);
+      expect((await submit(event('cancelled'))).data.applied).to.equal(false);
+      expect((await submit(event('paid', {}, { id: 'pay_two' }))).status).to.equal(409);
+      expect((await submit({ ...event(), account_id: 'acc_other' })).status).to.equal(400);
+      const saved = await store.get(order._id);
+      expect(saved._rev).to.match(/^2-/);
+      expect(saved).to.include({ payment_id: 'pay_one', status: 'paid' });
+      expect(saved).not.to.have.property('short_url');
+      expect((await request()).data.paid_at).to.equal(saved.paid_at);
+    } finally {
+      await store.destroy();
+    }
   });
 
   it('authenticates raw bytes before parsing, without a CouchDB session', async () => {

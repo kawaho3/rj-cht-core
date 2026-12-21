@@ -91,7 +91,7 @@ const get = async (visitId, merchant) => {
     fail(404);
   }
   const result = { status: order.status, amount_paise: order.amount, currency: order.currency };
-  if (order.status === 'pending' && order.short_url) {
+  if (order.status === 'pending' && payments.validCheckout(order.mode, order.short_url)) {
     const doc = await db.medic.get(visitId);
     if (payments.matchesVisit(order, doc, config.get('transitions')?.visit_payment)) {
       result.short_url = order.short_url;

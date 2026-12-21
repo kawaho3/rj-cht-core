@@ -1,4 +1,4 @@
-const { usesUpi, matchesLinkOptions } = require('@medic/transitions/src/lib/visit-payments');
+const { usesUpi, matchesLinkOptions, validCheckout } = require('@medic/transitions/src/lib/visit-payments');
 
 const endpoints = {
   sandbox: 'http://payment-sandbox:9090/v1/payment_links',
@@ -28,11 +28,10 @@ const request = async (url, authorization, body) => {
 };
 
 const validLink = (order, link) => {
-  const url = order.mode === 'sandbox' ? /^http:\/\/127\.0\.0\.1:9090\/pay\// : /^https:\/\/rzp\.io\//;
   return typeof link?.id === 'string' && /^plink_[a-zA-Z0-9]+$/.test(link.id) &&
     link.reference_id === order.reference_id && link.amount === order.amount && link.currency === order.currency &&
     matchesLinkOptions(order.mode, link) &&
-    typeof link.short_url === 'string' && url.test(link.short_url) &&
+    validCheckout(order.mode, link.short_url) &&
     ['created', 'paid', 'expired', 'cancelled'].includes(link.status);
 };
 

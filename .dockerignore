@@ -1,6 +1,8 @@
 **
 !package.json
 !package-lock.json
+!/core/offline-first/
+!/core/offline-first/**
 !node_modules/@medic
 !/api/
 /api/tests/

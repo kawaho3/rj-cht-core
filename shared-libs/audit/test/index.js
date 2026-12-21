@@ -21,7 +21,9 @@ describe('Audit', () => {
     lib = rewire('../src/index');
     db = {
       allDocs: sinon.stub().resolves({ rows: [] }),
-      bulkDocs: sinon.stub().resolves([]),
+      bulkDocs: sinon.stub().callsFake(docs => Promise.resolve(docs.map(doc => ({
+        id: doc._id, ok: true, rev: '2-new'
+      })))),
     };
     lib.__set__('db', db);
   });
@@ -47,6 +49,142 @@ describe('Audit', () => {
   };
 
   describe('fetchCallback', () => {
+    const record = (rows, requestId = 'request') => lib.fetchCallback('http://localhost/medic/_bulk_docs',
+      { method: 'POST', body: {} },
+      getResponse(true, true, false, rows),
+      { requestId });
+
+    it('reloads only the conflicted row and preserves a concurrent writer and the original metadata', async () => {
+      const other = { rev: '1-old', user: 'other' };
+      db.allDocs.onFirstCall().resolves({ rows: [{}, {}] });
+      db.allDocs.onSecondCall().resolves({ rows: [{ doc: { _id: 'b', _rev: '1-b', history: [other] } }] });
+      db.bulkDocs.onFirstCall().resolves([
+        { id: 'a', ok: true, rev: '1-a' }, { id: 'b', error: 'conflict', status: 409 },
+      ]);
+      await record([{ ok: true, id: 'a', rev: '1-a' }, { ok: true, id: 'b', rev: '2-b' }]);
+      expect(db.allDocs.secondCall.args[0].keys).to.deep.equal(['b']);
+      expect(db.bulkDocs.callCount).to.equal(2);
+      const retry = db.bulkDocs.secondCall.args[0];
+      expect(retry).to.have.lengthOf(1);
+      expect(retry[0]._rev).to.equal('1-b');
+      expect(retry[0].history).to.deep.equal([other, db.bulkDocs.firstCall.args[0][1].history[0]]);
+    });
+
+    it('serializes overlapping updates through multiple rotations without losing or repeating a revision', async () => {
+      const saved = new Map();
+      db.allDocs.callsFake(({ keys }) => Promise.resolve({
+        rows: keys.map(id => ({ doc: structuredClone(saved.get(id)) }))
+      }));
+      db.bulkDocs.callsFake(docs => Promise.resolve(docs.map(doc => {
+        if (saved.get(doc._id)?._rev !== doc._rev) {
+          return { id: doc._id, error: 'conflict' };
+        }
+        const rev = String(Number(doc._rev || 0) + 1);
+        saved.set(doc._id, structuredClone({ ...doc, _rev: rev }));
+        return { ok: true, id: doc._id, rev };
+      })));
+      const revisions = Array.from({ length: 27 }, (_, i) => String(i + 1) + '-test');
+      await Promise.all(revisions.map(rev => record([{ ok: true, id: 'a', rev }], rev)));
+      const pages = ['a:10-test', 'a:20-test', 'a'].map(id => saved.get(id)?.history);
+      expect(pages.map(page => page?.length)).to.deep.equal([10, 10, 7]);
+      expect(pages.flat().map(entry => entry.rev)).to.deep.equal(revisions);
+      expect(pages.flat().map(entry => entry.request_id)).to.deep.equal(revisions);
+    });
+
+    it('preserves all the revisions of one replicated document in a single bulk request', async () => {
+      const docs = Array.from({ length: 27 }, (_, i) => ({ _id: 'a', _rev: '2-' + i }));
+      const stored = new Map();
+      db.allDocs.callsFake(({ keys }) => Promise.resolve({ rows: keys.map(key => ({ key, doc: stored.get(key) })) }));
+      db.bulkDocs.callsFake(batch => Promise.resolve(batch.map(doc => {
+        const rev = db.bulkDocs.callCount + '-stored';
+        stored.set(doc._id, JSON.parse(JSON.stringify({ ...doc, _rev: rev })));
+        return { ok: true, id: doc._id, rev };
+      })));
+      const request = { originalUrl: '/medic/_bulk_docs', method: 'POST', body: { new_edits: false, docs } };
+      await lib.expressCallback(request, [], { requestId: 'batch' });
+      expect(db.allDocs.firstCall.args[0].keys).to.deep.equal(['a']);
+      const writes = db.bulkDocs.args.flatMap(([batch]) => batch);
+      expect(writes.map(doc => doc._id)).to.deep.equal(['a', 'a:2-9', 'a', 'a:2-19', 'a']);
+      const pages = ['a:2-9', 'a:2-19', 'a'].map(id => stored.get(id).history);
+      expect(pages.map(page => page.length)).to.deep.equal([10, 10, 7]);
+      expect(pages.flat().map(item => item.rev)).to.deep.equal(docs.map(doc => doc._rev));
+    });
+
+    it('never archives uncommitted entries when a competing writer fills the last slot', async () => {
+      const history = Array.from({ length: 9 }, (_, i) => ({ rev: i + '-prior' }));
+      const other = history.concat({ rev: '10-other' });
+      db.allDocs.onFirstCall().resolves({ rows: [{ doc: { _id: 'a', _rev: '9-old', history } }] });
+      db.allDocs.onSecondCall().resolves({ rows: [{ doc: { _id: 'a', _rev: '10-new', history: other } }] });
+      db.bulkDocs.onFirstCall().resolves([{ error: 'conflict', status: 409 }]);
+      await record(['11-a', '12-a'].map(rev => ({ id: 'a', ok: true, rev })));
+      const docs = db.bulkDocs.args.flatMap(([batch]) => batch);
+      expect(docs.map(doc => doc._id)).to.deep.equal(['a', 'a:10-other', 'a']);
+      expect(docs[1].history).to.deep.equal(other);
+      expect(docs[2].history.map(event => event.rev)).to.deep.equal(['11-a', '12-a']);
+    });
+
+    it('refuses incomplete, denied or misordered reads before writing', async () => {
+      sinon.stub(require('@medic/logger'), 'error');
+      for (const rows of [[], [{ error: 'forbidden' }], [{ key: 'b' }], [{ doc: { _id: 'b' } }]]) {
+        db.allDocs.resolves({ rows });
+        await expect(record([{ id: 'a', ok: true, rev: '1-new' }])).to.be.rejectedWith('Unconfirmed audit read');
+      }
+      expect(db.bulkDocs.callCount).to.equal(0);
+    });
+
+    it('excludes denied replication rows without losing accepted documents or sibling revisions', async () => {
+      const docs = [{ _id: 'a', _rev: '1-denied' }, { _id: 'b', _rev: '2-yes' },
+        { _id: 'b', _rev: '2-denied' }, { _id: 'c', _rev: '1-yes' }];
+      const errors = [{ id: 'a', error: 'forbidden' }, { id: 'b', rev: '2-denied', error: 'forbidden' }];
+      db.allDocs.callsFake(({ keys }) => Promise.resolve({ rows: keys.map(key => ({ key })) }));
+      const request = { originalUrl: '/medic/_bulk_docs', method: 'POST', body: { new_edits: false, docs } };
+      await lib.expressCallback(request, errors, { requestId: 'partial' });
+      expect(db.bulkDocs.callCount).to.equal(1);
+      expect(db.bulkDocs.firstCall.args[0].map(doc => [doc._id, doc.history[0].rev]))
+        .to.deep.equal([['b', '2-yes'], ['c', '1-yes']]);
+    });
+
+    it('bounds retries and reports incomplete writes without blocking later requests', async () => {
+      const log = sinon.stub(require('@medic/logger'), 'error');
+      const save = () => record([{ ok: true, id: 'private', rev: '1-new' }]);
+      db.allDocs.resolves({ rows: [{}] });
+      db.bulkDocs.resolves([{ error: 'conflict', status: 409 }]);
+      await expect(save()).to.be.rejectedWith('Audit write conflict');
+      expect(db.bulkDocs.callCount).to.equal(4);
+      for (const response of [[], [{ error: 'forbidden' }], [{ ok: true, id: 'wrong', rev: '2-new' }]]) {
+        db.bulkDocs.resolves(response);
+        await expect(save()).to.be.rejectedWith('Unconfirmed audit write');
+      }
+      db.bulkDocs.resolves([{ ok: true, id: 'private', rev: '3-new' }]);
+      await save();
+      expect(log.callCount).to.equal(4);
+      expect(JSON.stringify(log.args)).not.to.include('private');
+    });
+
+    it('accepts an identical archive created by another writer and refuses a mismatched page', async () => {
+      const history = Array.from({ length: 10 }, (_, i) => ({ rev: String(i + 1) + '-doc' }));
+      const active = { _id: 'a', _rev: '10-db', history };
+      const log = sinon.stub(require('@medic/logger'), 'error');
+      for (const page of [history.slice(1), history]) {
+        db.allDocs.resetHistory();
+        db.bulkDocs.resetHistory();
+        db.allDocs.onFirstCall().resolves({ rows: [{ doc: active }] });
+        db.allDocs.onSecondCall().resolves({ rows: [{ doc: { history: structuredClone(page) } }] });
+        db.bulkDocs.onFirstCall().resolves([{ error: 'conflict' }]);
+        const result = record([{ ok: true, id: 'a', rev: '11-doc' }]);
+        if (page.length === 10) {
+          await result;
+          expect(db.bulkDocs.secondCall.args[0][0].history[0].rev).to.equal('11-doc');
+        } else {
+          await expect(result).to.be.rejectedWith('Audit history mismatch');
+          expect(db.bulkDocs.callCount).to.equal(1);
+        }
+        expect(db.allDocs.secondCall.args[0].keys).to.deep.equal(['a:10-doc']);
+        expect(active.history).to.have.lengthOf(10);
+      }
+      expect(log.callCount).to.equal(1);
+    });
+
     it('should skip invalid requests', async () => {
       const response = getResponse(false, true, false, { ok: false, error: 'not_found' });
       await lib.fetchCallback('http://localhost/medic/_bulk_docs', { method: 'GET' }, response, {});
@@ -387,14 +525,9 @@ describe('Audit', () => {
 
     expect(db.allDocs.callCount).to.equal(1);
     expect(db.allDocs.args[0]).to.deep.equal([{ keys: ['doc'], include_docs: true }]);
-    expect(db.bulkDocs.callCount).to.equal(1);
-
-    expect(db.bulkDocs.args[0]).to.deep.equal([[
-      {
-        ...oldAuditDoc,
-        _id: `doc:10-a`,
-        _rev: undefined
-      },
+    expect(db.bulkDocs.callCount).to.equal(2);
+    expect(db.bulkDocs.args[0]).to.deep.equal([[{ ...oldAuditDoc, _id: 'doc:10-a', _rev: undefined }]]);
+    expect(db.bulkDocs.args[1]).to.deep.equal([[
       {
         _id: 'doc',
         _rev: '1-c',

@@ -76,6 +76,8 @@ services:
       dockerfile: scripts/build/Dockerfile.local
       target: api
     environment:
+      RJ_FIELD_SYNC_TENANT_ID: ${RJ_FIELD_SYNC_TENANT_ID:-}
+      RJ_FIELD_SYNC_SECRET: ${RJ_FIELD_SYNC_SECRET:-}
       <<: *app-environment
       UPGRADE_SERVICE_URL: http://127.0.0.1:5100
       WORKSPACES_ENABLED: ${WORKSPACES_ENABLED:-false}

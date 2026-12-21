@@ -3,13 +3,16 @@ import { Routes } from '@angular/router';
 export interface ProdFeatureDescriptor {
   featureId: string;
   slug: string;
-  title: string;
-  routePath: string;
-  apiPath: string;
+  fields: Record<string, string>;
+  required: string[];
+  transitions: {from: string; to: string}[];
+  canCreate: boolean;
+  canDelete: boolean;
 }
 
-export const PROD_FEATURE_ROUTES: Routes = [];
+const loadComponent = () => import('./workspace.component').then(m => m.WorkspaceComponent);
 
-export function registerProdFeatureRoutes(routes: Routes): void {
-  PROD_FEATURE_ROUTES.push(...routes);
-}
+export const PROD_FEATURE_ROUTES: Routes = [
+  { path: 'prod/features', loadComponent },
+  { path: 'prod/features/:featureId', loadComponent },
+];

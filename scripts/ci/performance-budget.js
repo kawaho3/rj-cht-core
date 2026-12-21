@@ -23,6 +23,23 @@ const save = (dir, entries) => {
   fs.writeFileSync(file, JSON.stringify({ entries, peakKiB: process.resourceUsage().maxRSS }), { flag: 'wx' });
 };
 
+const saveAttempt = (dir, suites, failures) => {
+  if (!Number.isSafeInteger(failures) || failures < 0) {
+    throw new Error('Missing WDIO runner outcome');
+  }
+  if (failures === 0 && !suites.length) {
+    throw new Error('Successful WDIO worker returned no suites');
+  }
+  const output = failures ? dir + '-failed-attempts' : dir;
+  if (failures) {
+    fs.mkdirSync(output, { recursive: true });
+    console.warn('Preserving failed WDIO attempt with ' + failures + ' failures in ' + output);
+  }
+  for (const entries of suites) {
+    save(output, entries);
+  }
+};
+
 const verify = samples => {
   for (const { name, duration } of samples) {
     if (!name || !Number.isFinite(duration) || duration <= 0) {
@@ -54,4 +71,4 @@ const collect = dir => {
   return samples;
 };
 
-module.exports = { start, save, verify, collect };
+module.exports = { start, save, saveAttempt, verify, collect };

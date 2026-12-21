@@ -886,11 +886,11 @@ const getUserDoc = (username, dbName) => db[dbName]
 
 const getUserDocsByName = (name) => Promise.all(['users', 'medic'].map(dbName => getUserDoc(name, dbName)));
 
-const getUserSettings = async({ name }) => {
+const getUserSettings = async({ name }, { hydrate = true } = {}) => {
   const [ user, medicUser ] = await getUserDocsByName(name);
   Object.assign(medicUser, _.pick(user, 'name', 'roles', 'contact_id'));
   medicUser.facility_id = forceArray(user.facility_id);
-  return hydrateUserSettings(medicUser);
+  return hydrate ? hydrateUserSettings(medicUser) : medicUser;
 };
 
 const createMultiFacilityUser = async (data) => {

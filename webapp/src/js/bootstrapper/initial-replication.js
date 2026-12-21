@@ -1,6 +1,7 @@
 const { DOC_IDS, PREFIXES } = require('@medic/constants');
 const utils = require('./utils');
 const formMedia = require('./form-media');
+const fieldSync = require('./field-sync');
 const { setUiStatus, displayTooManyDocsWarning } = require('./ui-status');
 
 let docIdsRevs;
@@ -59,6 +60,7 @@ const getMissingDocIdsRevsPairs = async (localDb, remoteDocIdsRevs) => {
 const getDownloadList = async (localDb = true) => {
   const response = await utils.fetchJSON('/api/v1/replication/get-ids');
 
+  const ticket = await fieldSync.verifyManifest(response);
   const missing = await getMissingDocIdsRevsPairs(localDb, response.doc_ids_revs);
   formIdsRevs = missing.filter(({ id }) => formMedia.isFormId(id));
   docIdsRevs = missing.filter(({ id }) => !formMedia.isFormId(id));
@@ -67,6 +69,7 @@ const getDownloadList = async (localDb = true) => {
   if (response.warn) {
     await displayTooManyDocsWarning(response);
   }
+  return { ticket, revisions: response.doc_ids_revs };
 };
 
 const getLocalDocList = async (localDb) => {
@@ -77,7 +80,7 @@ const getLocalDocList = async (localDb) => {
   return localDocMap;
 };
 
-const getDocsBatch = async (remoteDb, localDb) => {
+const getDocsBatch = async (remoteDb, localDb, ticket) => {
   const batch = docIdsRevs.splice(0, BATCH_SIZE);
 
   if (!batch.length) {
@@ -88,10 +91,16 @@ const getDocsBatch = async (remoteDb, localDb) => {
   const docs = res.results
     .map(result => result.docs && result.docs[0] && result.docs[0].ok)
     .filter(doc => doc);
-  await localDb.bulkDocs(docs, { new_edits: false });
+  if (ticket) {
+    fieldSync.verifyBatch(batch, docs);
+  }
+  const results = await localDb.bulkDocs(docs, { new_edits: false });
+  if (ticket) {
+    fieldSync.verifyWrites(results);
+  }
 };
 
-const downloadForms = async (remoteDb, localDb, index = 0) => {
+const downloadForms = async (remoteDb, localDb, ticket, index = 0) => {
   if (index >= formIdsRevs.length) {
     return;
   }
@@ -99,9 +108,12 @@ const downloadForms = async (remoteDb, localDb, index = 0) => {
   try {
     await formMedia.replicateFormDoc(remoteDb, localDb, formIdsRevs[index]);
   } catch (err) {
+    if (ticket) {
+      throw new Error('Incomplete field sync form download');
+    }
     console.error(`Failed to download form [${formIdsRevs[index].id}]`, err);
   }
-  return downloadForms(remoteDb, localDb, index + 1);
+  return downloadForms(remoteDb, localDb, ticket, index + 1);
 };
 
 const downloadFormMedia = async (localDb) => {
@@ -112,11 +124,11 @@ const downloadFormMedia = async (localDb) => {
   }
 };
 
-const downloadDocs = async (remoteDb, localDb) => {
-  await downloadForms(remoteDb, localDb);
+const downloadDocs = async (remoteDb, localDb, ticket) => {
+  await downloadForms(remoteDb, localDb, ticket);
   setUiStatus('FETCH_INFO', { count: remoteDocCount - docIdsRevs.length, total: remoteDocCount });
   do {
-    await getDocsBatch(remoteDb, localDb);
+    await getDocsBatch(remoteDb, localDb, ticket);
     setUiStatus('FETCH_INFO', { count: remoteDocCount - docIdsRevs.length, total: remoteDocCount });
   } while (docIdsRevs.length > 0);
 };
@@ -134,8 +146,9 @@ const replicate = async (remoteDb, localDb) => {
   await startInitialReplication(localDb);
 
   setUiStatus('POLL_REPLICATION');
-  await getDownloadList(localDb);
-  await downloadDocs(remoteDb, localDb);
+  const { ticket, revisions } = await getDownloadList(localDb);
+  await downloadDocs(remoteDb, localDb, ticket);
+  await fieldSync.checkpoint(localDb, ticket, revisions);
   await writeCheckpointers(remoteDb, localDb);
   await downloadFormMedia(localDb);
 

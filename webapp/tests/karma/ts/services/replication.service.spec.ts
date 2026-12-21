@@ -10,7 +10,7 @@ import { RulesEngineService } from '@mm-services/rules-engine.service';
 import * as formMedia from '../../../../src/js/bootstrapper/form-media';
 
 
-describe('ContactTypes service', () => {
+describe('Replication service', () => {
   let service:ReplicationService;
   let localDb;
   let remoteDb;
@@ -53,6 +53,108 @@ describe('ContactTypes service', () => {
 
   afterEach(() => {
     sinon.restore();
+  });
+
+  describe('verified field sync', () => {
+    const key = 'a'.repeat(64);
+    const payload = {
+      version: 1, documents: 1,
+      manifest: 'a68101d0d465b949d32c722562460c4e7ea6dab85042d1d25987a7d07ebf2793',
+      sequence: '51819d15ca163d6b6473ca4b8d5961e576c6f46aee8e99714ad930461f6e47f4',
+    };
+    const response = {
+      last_seq: 'seq', doc_ids_revs: [{ id: 'one', rev: '1-a' }], field_sync: { key, payload },
+    };
+    let confirm;
+
+    beforeEach(() => {
+      confirm = sinon.stub(window, 'fetch');
+      http.get.returns(of(response));
+      localDb.allDocs.resolves({ rows: [] });
+      localDb.get = sinon.stub().rejects({ status: 404 });
+      localDb.put = sinon.stub().resolves({ rev: '0-1' });
+      localDb.revsDiff = sinon.stub().resolves({});
+      localDb.bulkDocs.resolves([]);
+      remoteDb.bulkGet.resolves({ results: [{ docs: [{ ok: { _id: 'one', _rev: '1-a' } }] }] });
+    });
+
+    it('persists a receipt only after verifying the local revision', async () => {
+      const receipt = {
+        version: 1, id: 'b'.repeat(64), audit_checksum: 'c'.repeat(64), status: 'completed',
+        total_steps: 3, completed_steps: 3,
+      };
+      confirm.resolves(new Response(JSON.stringify(receipt)));
+      expect(await service.replicateFrom()).to.deep.equal({ read_docs: 1 });
+      expect(localDb.revsDiff.args).to.deep.equal([[{ one: ['1-a'] }]]);
+      expect(localDb.revsDiff.calledAfter(localDb.bulkDocs)).to.equal(true);
+      expect(confirm.firstCall.args[1].headers['Idempotency-Key']).to.equal(key);
+      expect(localDb.put.firstCall.args[0].status).to.equal('pending');
+      expect(localDb.put.secondCall.args[0]).to.include({ key, _rev: '0-1', status: 'completed' });
+    });
+
+    const rejectPull = async message => {
+      const failure = await service.replicateFrom().catch(err => err);
+      expect(failure.message).to.equal(message);
+      expect(confirm.called).to.equal(false);
+      expect(localDb.put.called).to.equal(false);
+    };
+
+    it('rejects a modified manifest before writing', async () => {
+      http.get.returns(of({ ...response, doc_ids_revs: [{ id: 'other', rev: '1-a' }] }));
+      await rejectPull('Invalid field sync manifest');
+      expect(localDb.bulkDocs.called).to.equal(false);
+    });
+
+    it('rejects a partial download', async () => {
+      remoteDb.bulkGet.resolves({ results: [{ docs: [{ error: 'not_found' }] }] });
+      await rejectPull('Incomplete field sync download');
+    });
+
+    it('rejects row errors and missing revisions', async () => {
+      localDb.bulkDocs.onFirstCall().resolves([{ error: true }]);
+      await rejectPull('Incomplete field sync write');
+      localDb.revsDiff.resolves({ one: { missing: ['1-a'] } });
+      await rejectPull('Missing local field sync revision');
+    });
+
+    it('rejects an unsuccessful purge', async () => {
+      localDb.allDocs.resolves({ rows: [{ id: 'one', value: { rev: '1-a' } }, { id: 'old', value: { rev: '1' } }] });
+      http.post.returns(of({ doc_ids: ['old'] }));
+      localDb.bulkDocs.resolves([{ error: 'conflict' }]);
+      await rejectPull('Incomplete field sync write');
+    });
+
+    it('rejects a purge outside the requested batch or a duplicate before modifying local records', async () => {
+      localDb.allDocs.resolves({ rows: [{ id: 'one', value: { rev: '1-a' } }, { id: 'old', value: { rev: '1' } }] });
+      for (const doc_ids of [['one'], ['unrequested'], ['old', 'old']]) {
+        http.post.returns(of({ doc_ids }));
+        await rejectPull('Invalid field sync deletion list');
+      }
+      expect(localDb.bulkDocs.called).to.equal(false);
+    });
+
+    it('requires one successful write per requested deletion before confirming', async () => {
+      localDb.allDocs.resolves({ rows: [{ id: 'one', value: { rev: '1-a' } }, { id: 'old', value: { rev: '1' } }] });
+      http.post.returns(of({ doc_ids: ['old'] }));
+      for (const results of [[], [{ ok: true, id: 'other' }], [{ ok: false, id: 'old' }]]) {
+        localDb.bulkDocs.resolves(results);
+        await rejectPull('Incomplete field sync write');
+      }
+      localDb.bulkDocs.resolves([{ ok: true, id: 'old', rev: '2-a' }]);
+      confirm.resolves(new Response('', { status: 503 }));
+      expect(await service.replicateFrom()).to.deep.equal({ read_docs: 1 });
+      expect(confirm.calledOnce).to.equal(true);
+    });
+
+    it('leaves failed form downloads for the next pull', async () => {
+      const manifest = '688a06c89906423c224fe879d7804fb665e013c043d3302c5d804f3898ca192d';
+      http.get.returns(of({
+        ...response, doc_ids_revs: [{ id: 'form:a', rev: '2-b' }],
+        field_sync: { key, payload: { ...payload, manifest } },
+      }));
+      remoteDb.get.rejects(new Error('offline'));
+      await rejectPull('Incomplete field sync form download');
+    });
   });
 
   describe('replicate from', () => {

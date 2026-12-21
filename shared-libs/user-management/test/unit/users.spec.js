@@ -753,6 +753,16 @@ describe('Users service', () => {
 
   describe('getUserSettings', () => {
 
+    it('can check assignment and inactive status without loading contact and facility documents', async () => {
+      db.users.get.resolves({ name: 'steve', facility_id: 'town', contact_id: 'worker', roles: ['chw'] });
+      db.medic.get.resolves({ facility_id: 'old', roles: ['former'], inactive: true });
+      const result = await service.getUserSettings({ name: 'steve' }, { hydrate: false });
+      chai.expect(result).to.deep.equal({
+        name: 'steve', facility_id: ['town'], contact_id: 'worker', roles: ['chw'], inactive: true,
+      });
+      chai.expect(db.medic.allDocs.called).to.equal(false);
+    });
+
     it('returns medic user doc with facility from couchdb user doc', () => {
       db.users.get.resolves({ name: 'steve', facility_id: 'steveVille', contact_id: 'steve', roles: ['b'] });
       db.medic.get.resolves({ name: 'steve2', facility_id: 'otherville', contact_id: 'not_steve', roles: ['c'] });

@@ -33,21 +33,30 @@ const requestJson = (server, method, path, headers = {}, body = null) => new Pro
   req.end();
 });
 
-describe('Fail-Closed Auth, Tenant Isolation & RBAC Guard', () => {
+describe('Fail-Closed Auth, Tenant Isolation & RBAC Guard', function() {
+  // Exercise the production scrypt parameters even on CPU-constrained runners.
+  this.timeout(30000);
   const TEST_SECRET = 'test-validated-env-secret-32chars!!';
   const RAW_API_KEY = 'cht_live_key_alpha_999';
-  const API_KEY_HASH = hashApiKey(RAW_API_KEY);
+  let validDigest;
+  let emptyRoleDigest;
+  before(async () => {
+    validDigest = await hashApiKey(RAW_API_KEY, TEST_SECRET);
+    emptyRoleDigest = await hashApiKey('empty_role_key', TEST_SECRET);
+  });
   let server;
 
   beforeEach(done => {
     const keyTable = new Map([
-      [API_KEY_HASH, { tenantId: 'tenant-a', actorId: 'svc-a', roles: ['clinician'], revoked: false }],
-      [hashApiKey('empty_role_key'), { tenantId: 'tenant-a', actorId: 'norole', roles: [], revoked: false }]
+      [validDigest, { tenantId: 'tenant-a', actorId: 'svc-a', roles: ['clinician'], revoked: false }],
+      [emptyRoleDigest,
+        { tenantId: 'tenant-a', actorId: 'norole', roles: [], revoked: false }]
     ]);
 
     const guard = createFailClosedAuthGuard({
-      lookupApiKeyByHash: async (hash) => keyTable.get(hash) || null,
-      resolveSession: async (req) => {
+      pepper: TEST_SECRET,
+      lookupApiKeyByHash: (hash) => keyTable.get(hash) || null,
+      resolveSession: (req) => {
         if (req.headers.cookie === 'AuthSession=valid-session') {
           return { name: 'chw-maria', tenantId: 'tenant-a', roles: ['admin'] };
         }
@@ -57,6 +66,7 @@ describe('Fail-Closed Auth, Tenant Isolation & RBAC Guard', () => {
     });
 
     const app = express();
+    app.use(require('../../src/middleware/request-budget'));
     app.use(express.json());
     app.post('/protected', guard({ requiredRoles: ['clinician', 'admin'] }), (req, res) => {
       res.status(200).json({ principal: req.principal });
@@ -80,10 +90,10 @@ describe('Fail-Closed Auth, Tenant Isolation & RBAC Guard', () => {
     expect(res.headers['cache-control']).to.equal('no-store');
   });
 
-  it('authenticates valid SHA-256 API key, HMAC Bearer token, and verified session cookie', async () => {
+  it('authenticates valid scrypt API key, HMAC Bearer token, and verified session cookie', async () => {
     const byKey = await requestJson(server, 'POST', '/protected', { 'x-api-key': RAW_API_KEY });
     expect(byKey.status).to.equal(200);
-    expect(byKey.body.principal.authMethod).to.equal('api-key-sha256');
+    expect(byKey.body.principal.authMethod).to.equal('api-key-scrypt');
 
     const token = signBearerToken({ tenantId: 'tenant-a', actorId: 'doc-1', roles: ['clinician'] }, TEST_SECRET);
     const byBearer = await requestJson(server, 'POST', '/protected', { authorization: `Bearer ${token}` });
@@ -93,6 +103,20 @@ describe('Fail-Closed Auth, Tenant Isolation & RBAC Guard', () => {
     const byCookie = await requestJson(server, 'POST', '/protected', { cookie: 'AuthSession=valid-session' });
     expect(byCookie.status).to.equal(200);
     expect(byCookie.body.principal.authMethod).to.equal('couchdb-session');
+  });
+
+  it('rejects conflicting and repeated credentials without falling back to a session', async () => {
+    const cookie = 'AuthSession=valid-session';
+    const api = { 'x-api-key': RAW_API_KEY };
+    for (const headers of [{ ...api, cookie }, { ...api, authorization: 'Bearer invalid' },
+      { authorization: 'Bearer invalid', cookie }, { cookie: cookie + '; ' + cookie },
+      { 'x-api-key': [RAW_API_KEY, RAW_API_KEY] }]) {
+      const response = await requestJson(server, 'POST', '/protected', headers);
+      expect(response.status).to.equal(401);
+    }
+    const response = await requestJson(server, 'POST', '/protected', { ...api, cookie: 'lang=en' });
+    expect(response.status).to.equal(200);
+    expect(await hashApiKey(RAW_API_KEY, TEST_SECRET + 'new')).not.to.equal(validDigest);
   });
 
   it('rejects cross-tenant mismatch, empty roles, insufficient roles, and expired tokens', async () => {

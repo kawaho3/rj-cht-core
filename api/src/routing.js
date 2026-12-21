@@ -12,6 +12,7 @@ const path = require('path');
 const auth = require('./auth');
 const prometheusMiddleware = require('prometheus-api-metrics');
 const rateLimiterMiddleware = require('./middleware/rate-limiter');
+const requestBudget = require('./middleware/request-budget');
 const logger = require('@medic/logger');
 const audit = require('@medic/audit');
 const isClientHuman = require('./is-client-human');
@@ -210,6 +211,7 @@ app.use(
     ':res[content-length] :response-time ms'
   )
 );
+app.use(requestBudget);
 app.use(rateLimiterMiddleware);
 app.use(jsonQueryParser);
 app.use((req, res, next) => {
@@ -304,6 +306,8 @@ app.get(
   (req, res) => res.sendFile(path.join(resources.webappPath, 'appcache-upgrade.html'))
 );
 
+app.use('/api/v2/rj_cht_core/offline-first-chw-field-sync-hardening', require('./controllers/field-sync'));
+
 app.all('/medic{/{*any}}', (req, res, next) => {
   if (environment.db !== 'medic') {
     req.url = req.url.replace(/\/medic\/?/, routePrefix);
@@ -315,6 +319,7 @@ app.get('/favicon.ico', faviconController.get);
 
 // Authenticate subscription events by signature before forwarding any headers to CouchDB.
 app.use('/api/v1/workspaces', workspaces);
+registerProdRoutes(app, { deps: require('./services/prod-foundation').current() });
 
 // saves CouchDB _session information as `userCtx` in the `req` object
 app.use(authorization.getUserCtx);
@@ -1156,7 +1161,5 @@ proxyForAuth.on('proxyRes', (proxyRes, req, res) => {
 
 proxyForAuth.on('proxyRes', infodoc.update);
 proxy.on('proxyRes', infodoc.update);
-
-registerProdRoutes(app);
 
 module.exports = app;

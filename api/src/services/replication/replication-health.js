@@ -85,7 +85,15 @@ const getFailed = async ({ days = DEFAULT_STALE_DAYS, minFailures = DEFAULT_MIN_
   return { users };
 };
 
+// Only read the caller's own count. A missing or stale log cannot confirm a checkpoint.
+const getLastDocumentCount = async username => {
+  const logs = await replicationLimitLog.getLogsForUsers([username]);
+  const log = logs[username];
+  return log?.user === username && Number.isSafeInteger(log.count) && log.count >= 0 ? log.count : null;
+};
+
 module.exports = {
+  getLastDocumentCount,
   getFailed,
   DEFAULT_MIN_FAILURES,
 };

@@ -1,4 +1,5 @@
 const utils = require('@utils');
+const waitForDatabase = require('@utils/wait-for-database');
 const constants = require('@constants');
 const _ = require('lodash');
 const placeFactory = require('@factories/cht/contacts/place');
@@ -231,20 +232,9 @@ describe('server', () => {
       await utils.listenForApi();
 
       // /api/info can succeed while the reopened cluster still rejects proxied database reads.
-      const deadline = Date.now() + 30000;
-      for (;;) {
-        try {
-          const info = await utils.requestOnTestDb({ path: '/', signal: AbortSignal.timeout(3000) });
-          expect(info.db_name).to.equal(constants.DB_NAME);
-          expect(info.doc_count).to.be.at.least(0);
-          break;
-        } catch (err) {
-          if (![500, 502, 503, 504].includes(err.status) || Date.now() >= deadline) {
-            throw err;
-          }
-          await utils.delayPromise(500);
-        }
-      }
+      const info = await waitForDatabase(utils.requestOnTestDb);
+      expect(info.db_name).to.equal(constants.DB_NAME);
+      expect(info.doc_count).to.be.at.least(0);
     });
   });
 

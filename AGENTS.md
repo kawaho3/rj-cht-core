@@ -201,3 +201,8 @@ For full workflow details, query the CHT Docs MCP or see https://docs.communityh
 | `COUCH_NODE_NAME` | Yes | — | CouchDB node name e.g. `nonode@nohost` |
 | `API_PORT` | No | `5988` | Port the API listens on |
 | `CHROME_BIN` | No | — | Path to Chrome binary (needed for some test environments) |
+
+## Standing 4-Layer 100% Production Rules
+- Every feature must ship all 4 vertical layers: real CouchDB/PouchDB persistence + SQL migration, real Node `crypto` + domain invariants, fail-closed server-side auth (`api/src/middleware/fail-closed-auth-guard.js`) + dedicated validated REST route + roadmap slug alias, and mounted interactive Angular CRUD UI + positive/negative tests.
+- Never ship volatile in-memory `Map`/array runtime adapters, never trust spoofable `x-tenant-id`/`x-actor-id`/`x-actor-roles`/`x-actor-permissions` headers, never hardcode signing secrets, and never use FNV-1a/MD5 for security primitives.
+- Always reference `Part of #<tracker> (<FEATURE_IDs>)` — never `Closes #` or `Fixes #` on master trackers (`#1`, `#20`, `#21`, `#28`).

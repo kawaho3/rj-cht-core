@@ -1,3 +1,4 @@
+const PouchDB = require('pouchdb-core').plugin(require('pouchdb-adapter-memory'));
 const chai = require('chai');
 const expect = chai.expect;
 const sinon = require('sinon');
@@ -93,14 +94,43 @@ describe('Audit', () => {
 
     it('preserves all the revisions of one replicated document in a single bulk request', async () => {
       const docs = Array.from({ length: 27 }, (_, i) => ({ _id: 'a', _rev: '2-' + i }));
-      db.allDocs.callsFake(({ keys }) => Promise.resolve({ rows: keys.map(key => ({ key })) }));
+      const stored = new Map();
+      db.allDocs.callsFake(({ keys }) => Promise.resolve({ rows: keys.map(key => ({ key, doc: stored.get(key) })) }));
+      db.bulkDocs.callsFake(batch => Promise.resolve(batch.map(doc => {
+        const rev = db.bulkDocs.callCount + '-stored';
+        stored.set(doc._id, JSON.parse(JSON.stringify({ ...doc, _rev: rev })));
+        return { ok: true, id: doc._id, rev };
+      })));
       const request = { originalUrl: '/medic/_bulk_docs', method: 'POST', body: { new_edits: false, docs } };
       await lib.expressCallback(request, [], { requestId: 'batch' });
       expect(db.allDocs.firstCall.args[0].keys).to.deep.equal(['a']);
       const writes = db.bulkDocs.args.flatMap(([batch]) => batch);
-      expect(writes.map(doc => doc._id)).to.deep.equal(['a:2-9', 'a:2-19', 'a']);
-      expect(writes.map(doc => doc.history.length)).to.deep.equal([10, 10, 7]);
-      expect(writes.flatMap(doc => doc.history.map(item => item.rev))).to.deep.equal(docs.map(doc => doc._rev));
+      expect(writes.map(doc => doc._id)).to.deep.equal(['a', 'a:2-9', 'a', 'a:2-19', 'a']);
+      const pages = ['a:2-9', 'a:2-19', 'a'].map(id => stored.get(id).history);
+      expect(pages.map(page => page.length)).to.deep.equal([10, 10, 7]);
+      expect(pages.flat().map(item => item.rev)).to.deep.equal(docs.map(doc => doc._rev));
+    });
+
+    it('never archives uncommitted entries when a competing writer fills the last slot', async () => {
+      const history = Array.from({ length: 9 }, (_, i) => ({ rev: i + '-prior' }));
+      const other = history.concat({ rev: '10-other' });
+      db.allDocs.onFirstCall().resolves({ rows: [{ doc: { _id: 'a', _rev: '9-old', history } }] });
+      db.allDocs.onSecondCall().resolves({ rows: [{ doc: { _id: 'a', _rev: '10-new', history: other } }] });
+      db.bulkDocs.onFirstCall().resolves([{ error: 'conflict', status: 409 }]);
+      await record(['11-a', '12-a'].map(rev => ({ id: 'a', ok: true, rev })));
+      const docs = db.bulkDocs.args.flatMap(([batch]) => batch);
+      expect(docs.map(doc => doc._id)).to.deep.equal(['a', 'a:10-other', 'a']);
+      expect(docs[1].history).to.deep.equal(other);
+      expect(docs[2].history.map(event => event.rev)).to.deep.equal(['11-a', '12-a']);
+    });
+
+    it('refuses incomplete, denied or misordered reads before writing', async () => {
+      sinon.stub(require('@medic/logger'), 'error');
+      for (const rows of [[], [{ error: 'forbidden' }], [{ key: 'b' }], [{ doc: { _id: 'b' } }]]) {
+        db.allDocs.resolves({ rows });
+        await expect(record([{ id: 'a', ok: true, rev: '1-new' }])).to.be.rejectedWith('Unconfirmed audit read');
+      }
+      expect(db.bulkDocs.callCount).to.equal(0);
     });
 
     it('excludes denied replication rows without losing accepted documents or sibling revisions', async () => {
@@ -696,11 +726,13 @@ describe('Audit', () => {
     });
 
     it('throws when any audit doc fails to save, so the batch is retried', async () => {
-      db.allDocs.resolves({ rows: [
+      db.allDocs.onFirstCall().resolves({ rows: [
         { id: 'doc-a', doc: { _id: 'doc-a', _rev: '1-a', history: [] } },
         { key: 'doc-b', error: 'not_found' },
       ] });
-      db.bulkDocs.resolves([
+      db.allDocs.resolves({ rows: [{ doc: { _id: 'doc-a', _rev: '2-a', history: [] } }] });
+      db.bulkDocs.resolves([{ id: 'doc-a', error: 'conflict', status: 409 }]);
+      db.bulkDocs.onFirstCall().resolves([
         { id: 'doc-a', error: 'conflict', reason: 'Document update conflict.' },
         { id: 'doc-b', ok: true, rev: '1-b' },
       ]);
@@ -709,6 +741,37 @@ describe('Audit', () => {
         Error,
         /Failed to record archiving audit entries.*conflict/
       );
+      expect(db.bulkDocs.callCount).to.equal(4);
+      expect(db.bulkDocs.lastCall.args[0].map(doc => doc._id)).to.deep.equal(['doc-a']);
+    });
+
+    it('deduplicates archive markers and reloads the same id after another replica wins', async () => {
+      db.allDocs.onFirstCall().resolves({ rows: [{ key: 'a', error: 'not_found' }] });
+      db.allDocs.onSecondCall().resolves({ rows: [{ doc: {
+        _id: 'a', _rev: '1-other', history: [{ date: 100, archived: true }]
+      } }] });
+      db.bulkDocs.resolves([{ id: 'a', error: 'conflict' }]);
+      await lib.recordArchiving(['a', 'a'], 200);
+      expect(db.allDocs.firstCall.args[0].keys).to.deep.equal(['a']);
+      expect(db.bulkDocs.callCount).to.equal(1);
+      expect(db.allDocs.callCount).to.equal(2);
+    });
+
+    it('preserves archive idempotency and a valid page key after rotating an archive marker', async () => {
+      const history = Array.from({ length: 9 }, (_, i) => ({ rev: i + '-old' }));
+      history.push({ archived: true, date: 99 });
+      db.allDocs.onFirstCall().resolves({ rows: [{ doc: { _id: 'a', _rev: '10-old', history } }] });
+      const response = getResponse(true, true, false, { id: 'a', rev: '10-new', ok: true });
+      await lib.fetchCallback('http://localhost/medic/a', { method: 'PUT' }, response, {});
+      const page = db.bulkDocs.firstCall.args[0][0];
+      expect(page._id).to.equal('a:8-old');
+      expect(page.history).to.deep.equal(history);
+      const active = db.bulkDocs.secondCall.args[0][0];
+      expect(active.archiveRecorded).to.equal(true);
+      expect(active.history[0].rev).to.equal('10-new');
+      db.allDocs.resolves({ rows: [{ doc: active }] });
+      await lib.recordArchiving(['a'], 200);
+      expect(db.bulkDocs.callCount).to.equal(2);
     });
 
     it('does not throw when every audit doc saves cleanly', async () => {
@@ -719,5 +782,37 @@ describe('Audit', () => {
 
       expect(db.bulkDocs.callCount).to.equal(1);
     });
+  });
+});
+
+describe('Audit writers sharing one revision store', () => {
+  it('preserves both replicas and one archive marker across a page boundary', async () => {
+    const store = new PouchDB('audit-' + require('node:crypto').randomUUID(), { adapter: 'memory' });
+    const writers = [rewire('../src/index'), rewire('../src/index')];
+    const id = 'audit_parallel';
+    const request = { originalUrl: '/' + environment.db + '/_bulk_docs', method: 'POST', body: {} };
+    const save = (writer, revisions) => {
+      const response = revisions.map(rev => ({ id, rev, ok: true }));
+      return writer.expressCallback(request, response, { requestId: revisions[0] });
+    };
+    try {
+      writers.forEach(writer => writer.__set__('db', store));
+      const seed = Array.from({ length: 9 }, (_, i) => String(i + 1) + '-seed');
+      await save(writers[0], seed);
+      await Promise.all([
+        save(writers[0], ['10-left', '11-left']),
+        save(writers[1], ['10-right', '11-right']),
+      ]);
+      await Promise.all(writers.map(writer => writer.recordArchiving([id], 1800000000000)));
+      const result = await store.allDocs({ include_docs: true });
+      expect(result.rows).to.have.lengthOf(2);
+      const entries = result.rows.flatMap(row => row.doc.history);
+      expect(entries.filter(event => event.archived)).to.have.lengthOf(1);
+      const revisions = entries.filter(event => event.rev).map(event => event.rev);
+      expect(revisions.sort()).to.deep.equal([...seed, '10-left', '10-right', '11-left', '11-right'].sort());
+      expect(result.rows.find(row => row.id !== id).doc.history).to.have.lengthOf(10);
+    } finally {
+      await store.destroy();
+    }
   });
 });

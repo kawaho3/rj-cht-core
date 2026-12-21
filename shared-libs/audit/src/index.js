@@ -78,32 +78,67 @@ const rotate = async pages => {
   }
 };
 
-const append = async (batches, remaining) => {
+// Archive only a full page observed in CouchDB. Publishing entries from an
+// uncommitted bulk request would leave a speculative archive if the CAS lost.
+const append = async (batches, remaining = 3) => {
   const keys = [...batches.keys()];
   const { rows } = await db.allDocs({ keys, include_docs: true });
   const pages = [];
+  const consumed = new Map();
   const current = keys.map((id, index) => {
-    const doc = rows[index].doc || getAuditDoc({ id });
-    let history = [...doc.history];
-    for (const event of batches.get(id)) {
-      if (history.length >= MAX_HISTORY_LIMIT) {
-        pages.push({ ...doc, _id: doc._id + ':' + history.at(-1).rev, _rev: undefined, history });
-        history = [];
-      }
-      history.push(event);
+    const row = rows[index];
+    if (!row || (row.error && row.error !== 'not_found') ||
+        (row.key && row.key !== id) || (row.doc && row.doc._id !== id)) {
+      throw new Error('Unconfirmed audit read');
     }
-    return { ...doc, history };
-  });
+    const doc = row.doc || getAuditDoc({ id });
+    const archived = doc.archiveRecorded || doc.history.some(entry => entry.archived);
+    if (archived && batches.get(id)[0].archived) {
+      return null;
+    }
+    const full = doc.history.length >= MAX_HISTORY_LIMIT;
+    if (full) {
+      // An archive marker has no revision. Keep the most recent document
+      // revision as the stable page key even when the marker fills slot ten.
+      const last = doc.history.findLast(entry => entry.rev);
+      if (!last) {
+        throw new Error('Invalid audit page');
+      }
+      pages.push({ ...doc, _id: doc._id + ':' + last.rev, _rev: undefined });
+    }
+    const history = full ? [] : [...doc.history];
+    const events = batches.get(id).slice(0, MAX_HISTORY_LIMIT - history.length);
+    consumed.set(id, events.length);
+    const marker = full && archived ? { archiveRecorded: true } : {};
+    return { ...doc, ...marker, history: history.concat(events) };
+  }).filter(Boolean);
+  if (!current.length) {
+    return;
+  }
   if (pages.length) {
     await rotate(pages);
   }
   const results = await save(current);
-  const retry = keys.filter((id, index) => conflicted(results[index]));
-  if (retry.length) {
-    if (!remaining) {
-      throw new Error('Audit write conflict');
+  const retry = new Map();
+  const next = new Map();
+  current.forEach(({ _id: id }, index) => {
+    if (conflicted(results[index])) {
+      retry.set(id, batches.get(id));
+    } else {
+      const tail = batches.get(id).slice(consumed.get(id));
+      if (tail.length) {
+        next.set(id, tail);
+      }
     }
-    await append(new Map(retry.map(id => [id, batches.get(id)])), remaining - 1);
+  });
+  if (retry.size && !remaining) {
+    throw new Error('Audit write conflict');
+  }
+  if (retry.size) {
+    await append(retry, remaining - 1);
+  }
+  if (next.size) {
+    await append(next);
   }
 };
 
@@ -120,11 +155,15 @@ const write = async (auditQueue, requestMetadata) => {
   if (!batches.size) {
     return;
   }
+  await enqueue(batches);
+};
+
+const enqueue = async batches => {
   // Background callbacks overlap even for sequential HTTP writes. Serialize only
   // intersecting batches in this process. Other replicas still use CouchDB CAS.
   const keys = [...batches.keys()];
   const previous = new Set(keys.map(id => pending.get(id)).filter(Boolean));
-  const work = Promise.allSettled([...previous]).then(() => append(batches, 3));
+  const work = Promise.allSettled([...previous]).then(() => append(batches));
   keys.forEach(id => pending.set(id, work));
   try {
     await work;
@@ -234,26 +273,14 @@ const expressCallback = async (req, responseBody, requestMetadata) => {
  * @returns {Promise<void>} - A promise that resolves when the archiving process has been completed.
  */
 const recordArchiving = async (ids, date) => {
-  const existingAuditDocs = await db.allDocs({ keys: ids, include_docs: true });
-
-  const newAuditDocs = [];
-  ids.forEach((id, idx) => {
-    const auditDoc = existingAuditDocs.rows[idx].doc || getAuditDoc({ id });
-
-    if (auditDoc.history.some(entry => entry.archived)) {
-      return;
+  const batches = new Map(ids.map(id => [id, [{ date: new Date(date), archived: true }]]));
+  try {
+    await enqueue(batches);
+  } catch (err) {
+    if (err.message === 'Audit write conflict') {
+      throw new Error('Failed to record archiving audit entries after repeated conflicts', { cause: err });
     }
-
-    auditDoc.history.push({ date: new Date(date), archived: true });
-    newAuditDocs.push(auditDoc);
-  });
-  if (!newAuditDocs.length) {
-    return;
-  }
-  const results = await db.bulkDocs(newAuditDocs);
-  const errors = results.filter(result => result.error);
-  if (errors.length) {
-    throw new Error(`Failed to record archiving audit entries: ${JSON.stringify(errors)}`);
+    throw err;
   }
 };
 

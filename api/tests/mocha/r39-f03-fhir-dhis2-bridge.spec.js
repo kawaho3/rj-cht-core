@@ -1,186 +1,80 @@
 'use strict';
 
-const { expect } = require('chai');
-const express = require('express');
-const { signBearerToken } = require('../../src/middleware/fail-closed-auth-guard');
-const { createProdAuthComposition } = require('../../src/middleware/prod-auth-composition');
-const http = require('http');
-const { ProdCouchDbRepository } = require('../../src/repositories/prod-couchdb-repository');
-const { TenantResilienceControls, verifyCloudEvent } = require('../../src/services/prod-runtime');
-const { createRouter, SPEC } = require('../../src/routes/prod/fhir-dhis2-bridge');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { mount } = require('../../../tests/prod-foundation/mounted-feature');
+const { issue, verify } = require('../../src/services/prod-receipts');
+const { SPEC } = require('../../src/routes/prod/fhir-dhis2-bridge');
+const policies = require('../../config/prod/fhir-dhis2-bridge.json');
 
-const TEST_SIGNING_SECRET = 'pr80-unit-signing-secret-at-least-32-chars-001';
-const TEST_ENCRYPTION_KEY = 'pr80-unit-encrypt-secret-at-least-32-chars-001';
+describe('fhir-dhis2-bridge native receipt reconciliation', function() {
+  this.timeout(20000);
+  const id = 'a'.repeat(64);
+  const checksum = 'b'.repeat(64);
+  const receipt = { id, audit_checksum: checksum, status: 'committed' };
+  let host;
+  let call;
+  let body;
 
-const createStubDb = () => {
-  const docs = new Map();
-  return {
-    get: async id => {
-      if (!docs.has(id)) {
-        const err = new Error('not_found');
-        err.status = 404;
-        throw err;
-      }
-      return JSON.parse(JSON.stringify(docs.get(id)));
-    },
-    put: async doc => {
-      const existing = docs.get(doc._id);
-      if (existing && doc._rev && existing._rev !== doc._rev) {
-        const err = new Error('conflict');
-        err.status = 409;
-        throw err;
-      }
-      const nextRev = existing ? `${Number(existing._rev.split('-')[0]) + 1}-ok` : '1-ok';
-      const saved = Object.assign({}, doc, { _rev: nextRev });
-      docs.set(doc._id, JSON.parse(JSON.stringify(saved)));
-      return { ok: true, id: doc._id, rev: nextRev };
-    },
-    allDocs: async opts => {
-      const rows = [];
-      for (const [id, doc] of docs.entries()) {
-        if (opts.startkey && id < opts.startkey) {
-          continue;
-        }
-        if (opts.endkey && id > opts.endkey) {
-          continue;
-        }
-        rows.push({ id, doc: JSON.parse(JSON.stringify(doc)) });
-      }
-      return { rows };
-    },
-  };
-};
-
-const signBearer = (tenantId, actorId, roles) => `Bearer ${signBearerToken({
-  tenantId,
-  actorId,
-  roles,
-  permissions: ['*'],
-  exp: Date.now() + 60000,
-}, TEST_SIGNING_SECRET)}`;
-
-const reqJson = (port, method, reqPath, headers = {}, body = null) => new Promise((resolve, reject) => {
-  const data = body ? JSON.stringify(body) : null;
-  const req = http.request({
-    hostname: '127.0.0.1',
-    port,
-    path: reqPath,
-    method,
-    headers: Object.assign(
-      data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {},
-      headers
-    ),
-  }, res => {
-    let raw = '';
-    res.on('data', chunk => {
-      raw += chunk;
-    });
-    res.on('end', () => {
-      let parsed = null;
-      try {
-        parsed = raw ? JSON.parse(raw) : null;
-      } catch {
-        parsed = raw;
-      }
-      resolve({ status: res.statusCode, body: parsed });
-    });
-  });
-  req.on('error', reject);
-  if (data) {
-    req.write(data);
-  }
-  req.end();
-});
-
-describe('R39-F03 isolated feature route (fhir-dhis2-bridge)', () => {
-  let server;
-  let port;
-  let authHeader;
-  const mountPath = '/api/v2/prod/fhir-dhis2-bridge';
-
-  before(done => {
-    const medic = createStubDb();
-    const medicLogs = createStubDb();
-    const repository = new ProdCouchDbRepository({ medic, medicLogs });
-    const resilience = new TenantResilienceControls({
-      maxTokens: 50,
-      refillMs: 60000,
-      maxFailures: 5,
-      windowMs: 30000,
-    });
-    const app = express();
-    app.use(express.json());
-    const authComp = createProdAuthComposition({
-      repository,
-      chtAuth: { getUserCtx: async () => null },
-      getSigningSecret: () => TEST_SIGNING_SECRET,
-      getEncryptionKey: () => TEST_ENCRYPTION_KEY,
-    });
-    app.use(mountPath, createRouter({
-      repository,
-      authComp,
-      resilience,
-    }));
-    authHeader = { Authorization: signBearer('tenant-alpha', 'clinician-1', ['clinician']) };
-    server = app.listen(0, '127.0.0.1', () => {
-      port = server.address().port;
-      done();
-    });
+  before(async () => {
+    host = await mount(SPEC.slug, policies);
+    call = host.call;
+    body = { resourceId: checksum, receiptId: id, receiptProof: issue(host.secret, host, SPEC.featureId, receipt) };
   });
 
-  after(done => {
-    server.close(done);
-  });
+  after(() => host?.close());
 
   it('rejects unauthenticated requests with 401 fail-closed', async () => {
-    const res = await reqJson(port, 'GET', mountPath);
-    expect(res.status).to.equal(401);
+    assert.equal((await call('GET', '', undefined, { role: null })).status, 401);
+    assert.equal((await call('POST', '', body, { role: 'supervisor' })).status, 403);
+    assert.equal((await call('GET', '/metadata', undefined, { role: 'outsider' })).status, 403);
+  });
+
+  it('requires a terminal native job and an intact, current proof bound to the account and tenant', async () => {
+    const proof = issue(host.secret, host, SPEC.featureId, receipt, 1700000000000);
+    const check = now => verify(host.secret, host, SPEC.featureId, { ...body, receiptProof: proof }, now);
+    assert.equal(check(1700000300000).auditChecksum, checksum);
+    assert.throws(() => check(1700000300001), /UNVERIFIED_RECEIPT/);
+    assert.throws(() => check(1699999999999), /UNVERIFIED_RECEIPT/);
+    assert.equal(issue(host.secret, host, SPEC.featureId, { ...receipt, status: 'queued' }), null);
+    assert.equal((await call('POST', '', body, { tenant: randomUUID() })).status, 403);
+    assert.equal((await call('POST', '', body, { actor: randomUUID() })).status, 403);
+    assert.equal((await call('POST', '', { ...body, receiptId: 'f'.repeat(64) })).status, 403);
+    assert.equal((await call('POST', '', { ...body, resourceId: 'other' })).status, 403);
+    assert.equal((await call('GET', '/ledger')).data.count, 0);
   });
 
   it('supports metadata, validation 400, CRUD, 409 lock, ledger, and CloudEvents', async () => {
-    const meta = await reqJson(port, 'GET', `${mountPath}/metadata`, authHeader);
-    expect(meta.status).to.equal(200);
-    expect(meta.body.featureId).to.equal(SPEC.featureId);
-
-    const bad = await reqJson(port, 'POST', mountPath, authHeader, {});
-    expect(bad.status).to.equal(400);
-
-    const validPayload = JSON.parse([
-      '{"facilityId":"fac-dhis2-01","fhirResourceType":"Observation","dhis2DataSetId":"',
-      'ds-maternal-monthly","reportingPeriod":"202612","aggregateTotal":142}',
-    ].join(''));
-    const created = await reqJson(
-      port,
-      'POST',
-      mountPath,
-      Object.assign({ 'Idempotency-Key': 'R39-F03-idem-1' }, authHeader),
-      validPayload
-    );
-    expect(created.status).to.equal(201);
-    expect(created.body.item.resourceId).to.be.a('string');
-    expect(verifyCloudEvent(created.body.cloudEvent, TEST_SIGNING_SECRET)).to.equal(true);
-
-    const fetched = await reqJson(port, 'GET', `${mountPath}/${created.body.item.resourceId}`, authHeader);
-    expect(fetched.status).to.equal(200);
-
-    const conflict = await reqJson(port, 'PUT', `${mountPath}/${created.body.item.resourceId}`, authHeader, {
-      expectedVersion: 99,
-      status: 'verified',
-    });
-    expect(conflict.status).to.equal(409);
-
-    const updated = await reqJson(port, 'PUT', `${mountPath}/${created.body.item.resourceId}`, authHeader, {
-      expectedVersion: 1,
-      status: 'verified',
-    });
-    expect(updated.status).to.equal(200);
-
-    const ledger = await reqJson(port, 'GET', `${mountPath}/ledger`, authHeader);
-    expect(ledger.status).to.equal(200);
-    const entries = ledger.body.entries || ledger.body.items || [];
-    expect(entries.length).to.be.greaterThan(0);
-
-    const del = await reqJson(port, 'DELETE', `${mountPath}/${created.body.item.resourceId}`, authHeader);
-    expect(del.status).to.equal(200);
+    assert.equal((await call('GET', '/metadata')).data.featureId, SPEC.featureId);
+    assert.equal((await call('POST', '', {})).status, 400);
+    assert.equal((await call('POST', '', { ...body, clientEncrypted: true })).status, 400);
+    assert.equal((await call('POST', '', { ...body, receiptProof: 'forged' })).status, 400);
+    const key = randomUUID();
+    const writes = await Promise.all([call('POST', '', body, { key }), call('POST', SPEC.aliasPath, body, { key })]);
+    assert.deepEqual(writes.map(r => r.status), [201, 201]);
+    assert.equal(writes.filter(w => w.data.idempotentReplay).length, 1);
+    const { item, cloudEvent } = writes[0].data;
+    assert.equal(item.status, 'verified');
+    assert.equal(item.receiptId, id);
+    assert.equal(item.auditChecksum, checksum);
+    assert.equal(item.receiptProof, undefined);
+    assert.equal((await call('POST', '', body)).status, 409);
+    assert.equal((await call('GET', '/ledger')).data.count, 1);
+    assert.equal((await call('POST', '/verify-event', { cloudEvent })).data.valid, true);
+    const copy = await host.projection(cloudEvent.id);
+    assert.ok(copy.snapshot.ciphertext);
+    assert.equal(JSON.stringify(copy).includes(id), false);
+    const path = '/' + checksum;
+    assert.equal((await call('GET', path)).data.item.version, 1);
+    assert.equal((await call('GET', path, undefined, { tenant: randomUUID() })).status, 404);
+    const supervisor = { role: 'supervisor' };
+    const update = { expectedVersion: 1, status: 'reviewed' };
+    assert.equal((await call('PUT', path, update)).status, 403);
+    assert.equal((await call('PUT', path, update, supervisor)).data.item.version, 2);
+    assert.equal((await call('PUT', path, update, supervisor)).status, 409);
+    assert.equal((await call('DELETE', path, { expectedVersion: 2 }, supervisor)).status, 200);
+    assert.equal((await call('GET', path)).status, 404);
+    assert.equal((await call('GET', '/ledger')).data.count, 3);
+    assert.equal((await call('GET', '/')).data.count, 0);
   });
 });

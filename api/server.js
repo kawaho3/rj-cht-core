@@ -38,6 +38,7 @@ process
     const configWatcher = require('./src/services/config-watcher');
     await configWatcher.loadTranslations();
     logger.info('Translations loaded successfully');
+    await require('./src/services/prod-foundation').initialize();
   } catch (err) {
     logger.error('Fatal error initialising API');
     logger.error('%o', err);
@@ -109,6 +110,12 @@ process
 
   startupLog.complete();
   router = require('./src/routing');
+  try {
+    require('./src/controllers/fhir-bridge').start(server);
+  } catch {
+    logger.error('Cannot start the FHIR bridge. Check tenant, HTTPS origin and keys.');
+    process.exit(1);
+  }
   // Define error-handling middleware last.
   // http://expressjs.com/guide/error-handling.html
   app.use((err, req, res, next) => {

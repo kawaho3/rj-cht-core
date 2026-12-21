@@ -12,6 +12,7 @@ const path = require('path');
 const auth = require('./auth');
 const prometheusMiddleware = require('prometheus-api-metrics');
 const rateLimiterMiddleware = require('./middleware/rate-limiter');
+const requestBudget = require('./middleware/request-budget');
 const logger = require('@medic/logger');
 const audit = require('@medic/audit');
 const isClientHuman = require('./is-client-human');
@@ -168,23 +169,9 @@ app.use(prometheusMiddleware({
   ],
 }));
 
-// When testing random stuff in-browser, it can be useful to access the database
-// from different domains (e.g. localhost:5988 vs localhost:8080).  Adding the
-// --allow-cors commandline switch will enable this from within a web browser.
 if (process.argv.slice(2).includes('--allow-cors')) {
-  logger.warn('WARNING: allowing CORS requests to API!');
-  app.use((req, res, next) => {
-    res.setHeader(
-      'Access-Control-Allow-Origin',
-      req.headers.origin || req.headers.host
-    );
-    res.setHeader(
-      'Access-Control-Allow-Methods',
-      'GET, POST, PUT, OPTIONS, HEAD, DELETE'
-    );
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
-    next();
-  });
+  logger.warn('Allowing credentialed CORS from local development origins');
+  app.use(require('./middleware/development-cors'));
 }
 
 const shortUuid = () => crypto.randomBytes(6).toString('hex');
@@ -210,6 +197,7 @@ app.use(
     ':res[content-length] :response-time ms'
   )
 );
+app.use(requestBudget);
 app.use(rateLimiterMiddleware);
 app.use(jsonQueryParser);
 app.use((req, res, next) => {
@@ -294,6 +282,8 @@ app.get('/', function(req, res) {
   }
 });
 
+app.use('/api/v2/rj_cht_core/fhir-r4-dhis2-interoperability-bridge', require('./controllers/fhir-bridge').route);
+
 app.get('/dbinfo', connectedUserLog, (req, res) => {
   req.url = '/';
   proxy.web(req, res);
@@ -315,6 +305,7 @@ app.get('/favicon.ico', faviconController.get);
 
 // Authenticate subscription events by signature before forwarding any headers to CouchDB.
 app.use('/api/v1/workspaces', workspaces);
+registerProdRoutes(app, { deps: require('./services/prod-foundation').current() });
 
 // saves CouchDB _session information as `userCtx` in the `req` object
 app.use(authorization.getUserCtx);
@@ -1156,7 +1147,5 @@ proxyForAuth.on('proxyRes', (proxyRes, req, res) => {
 
 proxyForAuth.on('proxyRes', infodoc.update);
 proxy.on('proxyRes', infodoc.update);
-
-registerProdRoutes(app);
 
 module.exports = app;

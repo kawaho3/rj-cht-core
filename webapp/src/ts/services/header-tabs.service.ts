@@ -122,8 +122,8 @@ export class HeaderTabsService {
     return tabs.filter((tab, index) => tabAuthorization[index]);
   }
 
-  private async getHeaderTabs(tabs: HeaderTab[]) {
-    const { header_tabs } = await this.settingsService.get();
+  private async getHeaderTabs(tabs: HeaderTab[], config = this.settingsService.get()) {
+    const { header_tabs } = await config;
     const headerTabs = tabs.map(tab => {
       const tabSettings = header_tabs?.[tab.name];
       return {
@@ -154,11 +154,17 @@ export class HeaderTabsService {
 
   async getSidebarTabs(): Promise<SidebarTab[]> {
     if (!this.sidebarTabs) {
-      const [headerTabs, uiExtensionTabs, sidebarTabs] = await Promise.all([
-        this.getHeaderTabs(this.SIDEBAR_HEADER_TABS),
+      const config = this.settingsService.get();
+      const [headerTabs, uiExtensionTabs, sidebarTabs, settings] = await Promise.all([
+        this.getHeaderTabs(this.SIDEBAR_HEADER_TABS, config),
         this.getUiExtensionTabs('sidebar_tab'),
-        this.filterAuthorizedTabs(this.SIDEBAR_TABS)
+        this.filterAuthorizedTabs(this.SIDEBAR_TABS),
+        config
       ]);
+      if (settings?.prod_features === true) {
+        sidebarTabs.unshift({ name: 'prod-features', route: 'prod/features',
+          defaultIcon: 'fa-th-large', translation: 'prod.features', permissions: [] });
+      }
       headerTabs.sort((a, b) => a.weight - b.weight);
       // sidebar_tab extensions should always come after the headers
       this.sidebarTabs = [

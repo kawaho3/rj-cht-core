@@ -179,3 +179,13 @@ test('dependency risk compares the advisory, location and severity and rejects i
   assert.throws(() => findings({ error: 'registry unavailable' }), /complete npm audit/);
   assert.throws(() => findings({ ...report('critical', 1), vulnerabilities: {} }), /complete npm audit/);
 });
+
+test('Dependabot uses a supported cooldown for GitHub Actions', () => {
+  const { updates } = parse(read('.github/dependabot.yml'));
+  const actions = updates.filter(entry => entry['package-ecosystem'] === 'github-actions');
+  assert.ok(actions.length);
+  for (const { cooldown } of actions) {
+    assert.ok(cooldown['default-days'] >= 7);
+    assert.deepEqual(Object.keys(cooldown).filter(key => key.startsWith('semver-')), []);
+  }
+});

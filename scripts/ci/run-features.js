@@ -28,7 +28,7 @@ const server = selected => {
       const outbound = file.startsWith('shared-libs/outbound/');
       const args = outbound ? ['--require', './shared-libs/outbound/test/setup.js'] : [];
       mocha(file, ...args);
-      if (['payments', 'sync', 'archive'].includes(name) && file.startsWith('api/')) {
+      if (['payments', 'sync', 'archive', 'fhir'].includes(name) && file.startsWith('api/')) {
         controllers.push(file);
       }
     }
@@ -65,7 +65,7 @@ const instance = (selected, name) => {
   if (name === 'studio') {
     run('npm', 'ci', '--no-audit', '--no-fund');
   }
-  if (name === 'archive') {
+  if (name === 'archive' || name === 'fhir') {
     run('npm', 'ci', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund');
   }
   const file = selected[name].instance;

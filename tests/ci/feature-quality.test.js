@@ -131,8 +131,10 @@ test('the actual gate exits nonzero for a failed, skipped, cancelled or missing 
 });
 
 test('every enabled feature requires every mapped file, including its fresh instance test', () => {
-  assert.deepEqual(instances(select(allFiles(installed))), ['outpatient', 'studio']);
-  assert.deepEqual(instances(select(allFiles(features))), ['outpatient', 'studio', 'payments', 'sync', 'archive']);
+  assert.deepEqual(instances(select(allFiles(installed))), ['outpatient', 'studio', 'fhir']);
+  assert.deepEqual(instances(select(allFiles(features))), [
+    'outpatient', 'studio', 'payments', 'sync', 'archive', 'fhir',
+  ]);
   for (const file of allFiles(features)) {
     const tracked = allFiles(features);
     tracked.delete(file);

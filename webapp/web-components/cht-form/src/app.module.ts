@@ -5,13 +5,14 @@ import { TranslateMessageFormatCompilerProvider } from '@mm-providers/translate-
 import { BrowserModule } from '@angular/platform-browser';
 import { DoBootstrap, Injector, NgModule } from '@angular/core';
 import { createCustomElement } from '@angular/elements';
-import { AppComponent } from './app.component';
+import { AppComponent, LOAD_FORM_RUNTIME } from './app.component';
 import { TranslateService } from '@mm-services/translate.service';
 import { HttpClientModule } from '@angular/common/http';
 import { StoreModule } from '@ngrx/store';
 import { LanguageService } from '@mm-services/language.service';
 
 @NgModule({
+  providers: [{ provide: LOAD_FORM_RUNTIME, useValue: () => import('./form-runtime') }],
   imports: [
     BrowserModule,
     HttpClientModule,

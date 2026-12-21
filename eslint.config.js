@@ -580,5 +580,9 @@ module.exports = defineConfig([
     languageOptions: {
       ecmaVersion: 2020,
     },
-  }
+  },
+  {
+    files: ['**/*.mjs'],
+    languageOptions: { sourceType: 'module', ecmaVersion: 2022 },
+  },
 ]);

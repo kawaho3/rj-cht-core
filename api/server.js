@@ -38,6 +38,7 @@ process
     const configWatcher = require('./src/services/config-watcher');
     await configWatcher.loadTranslations();
     logger.info('Translations loaded successfully');
+    await require('./src/services/prod-foundation').initialize();
   } catch (err) {
     logger.error('Fatal error initialising API');
     logger.error('%o', err);

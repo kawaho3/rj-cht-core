@@ -5,7 +5,7 @@ import { toBik_text } from 'bikram-sambat';
 import sinon from 'sinon';
 import { expect } from 'chai';
 
-import { AppComponent } from '../../src/app.component';
+import { AppComponent, LOAD_FORM_RUNTIME } from '../../src/app.component';
 import * as medicXpathExtensions from '../../../../src/js/enketo/medic-xpath-extensions';
 import { EnketoService } from '@mm-services/enketo.service';
 import { CHTDatasourceService } from '@mm-services/cht-datasource.service';
@@ -24,6 +24,7 @@ describe('AppComponent', () => {
   let enketoService;
   let enketoForm;
   let fixture;
+  let loadRuntime;
 
   const getComponent = () => {
     fixture = TestBed.createComponent(AppComponent);
@@ -32,6 +33,7 @@ describe('AppComponent', () => {
   };
 
   beforeEach(async () => {
+    loadRuntime = sinon.stub().resolves();
     chtDatasourceService = {
       getSync: sinon.stub(),
       addExtensionLib: sinon.stub(),
@@ -56,6 +58,7 @@ describe('AppComponent', () => {
           AppComponent
         ],
         providers: [
+          { provide: LOAD_FORM_RUNTIME, useValue: loadRuntime },
           { provide: CHTDatasourceService, useValue: chtDatasourceService },
           { provide: EnketoService, useValue: enketoService },
         ]
@@ -144,6 +147,25 @@ describe('AppComponent', () => {
     expect(enketoService.renderForm.callCount).to.equal(1);
     expect(onRender.called).to.be.false;
     expect(consoleError.calledOnceWithExactly('Error rendering form: ', renderError)).to.be.true;
+  }));
+
+  it('waits for complete input and retries a failed widget download on the next render', fakeAsync(async () => {
+    const failure = new Error('offline');
+    const log = sinon.stub(console, 'error');
+    loadRuntime.onFirstCall().rejects(failure);
+    const component = await getComponent();
+    component.formXml = FORM_XML;
+    component.formModel = FORM_MODEL;
+    tick();
+    expect(loadRuntime.called).to.equal(false);
+    component.formHtml = FORM_HTML;
+    tick();
+    expect(enketoService.renderForm.called).to.equal(false);
+    expect(log.calledOnceWithExactly('Error rendering form: ', failure)).to.equal(true);
+    component.formHtml = FORM_HTML;
+    tick();
+    expect(loadRuntime.callCount).to.equal(2);
+    expect(enketoService.renderForm.callCount).to.equal(1);
   }));
 
   it('renders form with optional field values', fakeAsync(async () => {

@@ -1,199 +1,56 @@
 'use strict';
 
-const crypto = require('crypto');
+const { digest, fault } = require('../services/prod-runtime');
 
-const makeDocId = (tenantId, collection, resourceId) => `prod::${tenantId}::${collection}::${resourceId}`;
-const makeIdemId = (tenantId, key) => `prod::${tenantId}::idem::${key}`;
-const makeApiKeyId = (keyHash) => `prod::apikey::${keyHash}`;
+const makeApiKeyId = hash => 'prod::apikey::' + hash;
 
+// Only the private CHT vault is accessible to the projector. Never copy credentials or clinical
+// records to a replicating database. The SQL ledger is the durable source of delivery work.
 class ProdCouchDbRepository {
-  constructor(dbHandle) {
-    if (!dbHandle || !dbHandle.medic || !dbHandle.medicLogs) {
-      throw new Error('Live CouchDB/PouchDB db handle (db.medic, db.medicLogs) is required');
+  constructor(db) {
+    if (!db?.vault) {
+      throw new Error('Private vault required');
     }
-    this.db = dbHandle;
+    this.vault = db.vault;
   }
 
-  async lookupApiKeyByHash(keyHash) {
+  async lookupApiKeyByHash(hash) {
     try {
-      const doc = await this.db.medic.get(makeApiKeyId(keyHash));
-      return doc && doc.type === 'prod_api_key' ? doc : null;
+      const doc = await this.vault.get(makeApiKeyId(hash));
+      return doc.type === 'prod_api_key' && doc.revoked === false ? doc : null;
     } catch (err) {
-      if (err && (err.status === 404 || err.name === 'not_found')) {
+      if (err.status === 404) {
         return null;
       }
       throw err;
     }
   }
 
-  async getIdempotencyRecord(tenantId, key) {
+  async project(row) {
+    const doc = {
+      _id: 'prod::event::' + row.event_id,
+      type: 'prod_event',
+      tenant_id: row.tenant_id,
+      feature_id: row.feature_id,
+      event: row.event,
+      snapshot: row.snapshot
+    };
     try {
-      return await this.db.medic.get(makeIdemId(tenantId, key));
-    } catch (err) {
-      if (err && (err.status === 404 || err.name === 'not_found')) {
-        return null;
+      const receipt = await this.vault.put(doc);
+      if (!receipt.ok || receipt.id !== doc._id || !receipt.rev) {
+        throw fault(503, 'VAULT_RECEIPT');
       }
-      throw err;
-    }
-  }
-
-  async saveIdempotencyRecord(tenantId, key, routeKey, statusCode, responseBody) {
-    const doc = {
-      _id: makeIdemId(tenantId, key),
-      type: 'prod_idempotency',
-      tenantId,
-      routeKey,
-      statusCode,
-      responseBody,
-      createdAt: new Date().toISOString()
-    };
-    await this.db.medic.put(doc);
-    return doc;
-  }
-
-  async appendUsageLedger(entry) {
-    const ledgerId = crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex');
-    const doc = {
-      _id: `prod::ledger::${entry.tenantId}::${ledgerId}`,
-      type: 'prod_usage_ledger',
-      ledgerId,
-      tenantId: entry.tenantId,
-      featureId: entry.featureId,
-      actorId: entry.actorId,
-      units: Math.max(0, Number(entry.units || 1)),
-      eventType: entry.eventType,
-      createdAt: new Date().toISOString()
-    };
-    await this.db.medicLogs.put(doc);
-    return doc;
-  }
-
-  async listUsageLedger(tenantId, featureId) {
-    const prefix = `prod::ledger::${tenantId}::`;
-    const res = await this.db.medicLogs.allDocs({
-      include_docs: true,
-      startkey: prefix,
-      endkey: `${prefix}\ufff0`
-    });
-    const rows = Array.isArray(res && res.rows) ? res.rows : [];
-    return rows
-      .map(r => r.doc)
-      .filter(doc => doc && doc.tenantId === tenantId && (!featureId || doc.featureId === featureId));
-  }
-
-  async createResource(tenantId, collection, resourceId, data) {
-    const id = makeDocId(tenantId, collection, resourceId);
-    let existing = null;
-    try {
-      existing = await this.db.medic.get(id);
     } catch (err) {
-      if (!err || (err.status !== 404 && err.name !== 'not_found')) {
+      if (err.status !== 409) {
         throw err;
       }
-    }
-    if (existing) {
-      const conflictErr = new Error(
-        existing.deletedAt
-          ? 'Resource was deleted and cannot be resurrected with the same ID'
-          : 'Resource already exists'
-      );
-      conflictErr.status = 409;
-      conflictErr.code = existing.deletedAt ? 'TOMBSTONE_CONFLICT' : 'ALREADY_EXISTS';
-      throw conflictErr;
-    }
-
-    const doc = {
-      _id: id,
-      type: `prod_${collection}`,
-      tenantId,
-      resourceId,
-      version: 1,
-      deletedAt: null,
-      ...data,
-      updatedAt: new Date().toISOString()
-    };
-    const putRes = await this.db.medic.put(doc);
-    return { ...doc, _rev: putRes.rev || doc._rev };
-  }
-
-  async getResource(tenantId, collection, resourceId) {
-    const id = makeDocId(tenantId, collection, resourceId);
-    try {
-      const doc = await this.db.medic.get(id);
-      if (!doc || doc.tenantId !== tenantId || doc.deletedAt) {
-        return null;
+      const current = await this.vault.get(doc._id);
+      delete current._rev;
+      if (digest(doc) !== digest(current)) {
+        throw fault(409, 'VAULT_CONFLICT');
       }
-      return doc;
-    } catch (err) {
-      if (err && (err.status === 404 || err.name === 'not_found')) {
-        return null;
-      }
-      throw err;
     }
-  }
-
-  async listResources(tenantId, collection) {
-    const prefix = `prod::${tenantId}::${collection}::`;
-    const res = await this.db.medic.allDocs({
-      include_docs: true,
-      startkey: prefix,
-      endkey: `${prefix}\ufff0`
-    });
-    const rows = Array.isArray(res && res.rows) ? res.rows : [];
-    return rows
-      .map(r => r.doc)
-      .filter(doc => doc && doc.tenantId === tenantId && !doc.deletedAt);
-  }
-
-  async updateResource(tenantId, collection, resourceId, expectedVersion, patch) {
-    const existing = await this.getResource(tenantId, collection, resourceId);
-    if (!existing) {
-      const err = new Error('Resource not found');
-      err.status = 404;
-      err.code = 'NOT_FOUND';
-      throw err;
-    }
-    if (Number(expectedVersion) !== Number(existing.version)) {
-      const err = new Error(`Version conflict: expected ${expectedVersion}, actual ${existing.version}`);
-      err.status = 409;
-      err.code = 'VERSION_CONFLICT';
-      throw err;
-    }
-
-    const updated = {
-      ...existing,
-      ...patch,
-      tenantId,
-      resourceId,
-      version: existing.version + 1,
-      updatedAt: new Date().toISOString()
-    };
-    const putRes = await this.db.medic.put(updated);
-    return { ...updated, _rev: putRes.rev || updated._rev };
-  }
-
-  async softDeleteResource(tenantId, collection, resourceId) {
-    const existing = await this.getResource(tenantId, collection, resourceId);
-    if (!existing) {
-      const err = new Error('Resource not found');
-      err.status = 404;
-      err.code = 'NOT_FOUND';
-      throw err;
-    }
-    const tombstone = {
-      ...existing,
-      deletedAt: new Date().toISOString(),
-      version: existing.version + 1,
-      updatedAt: new Date().toISOString()
-    };
-    const putRes = await this.db.medic.put(tombstone);
-    return { resourceId, deletedAt: tombstone.deletedAt, version: tombstone.version, _rev: putRes.rev };
   }
 }
 
-module.exports = {
-  makeDocId,
-  makeIdemId,
-  makeApiKeyId,
-  ProdCouchDbRepository
-};
+module.exports = { makeApiKeyId, ProdCouchDbRepository };

@@ -56,6 +56,7 @@ const performanceMeasuresToMarkdownTable = (measures) => {
 class PerformanceReporter extends WDIOReporter {
   constructor(options) {
     super(options);
+    this.completedSuites = [];
   }
 
   onSuiteStart(suite) {
@@ -73,8 +74,14 @@ class PerformanceReporter extends WDIOReporter {
     this.write(performanceMeasuresToMarkdownTable(currentSuite.entries));
     this.write('\n\n');
 
-    budget.save(process.env.CHT_PERFORMANCE_DIR, currentSuite.entries);
+    this.completedSuites.push(currentSuite.entries);
     currentSuite = undefined;
+  }
+
+  onRunnerEnd(runner) {
+    // A failed spec is retried in a fresh worker. Keep its diagnostic samples separate.
+    budget.saveAttempt(process.env.CHT_PERFORMANCE_DIR, this.completedSuites, runner.failures);
+    this.completedSuites = [];
   }
 }
 

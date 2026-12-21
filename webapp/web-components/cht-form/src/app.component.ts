@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Inject, Input, Output, ViewChild } from '@angular/core';
+import { Component, EventEmitter, Inject, InjectionToken, Input, Output, ViewChild } from '@angular/core';
 import { EnketoForm, EnketoFormContext, EnketoService, ExternalInstance } from '@mm-services/enketo.service';
 import * as medicXpathExtensions from '../../../src/js/enketo/medic-xpath-extensions';
 import moment from 'moment';
@@ -12,6 +12,8 @@ import { CHTDatasourceService as CHTDatasourceServiceStub } from './stubs/cht-da
 import { CONTACT_TYPES } from '@medic/constants';
 import { FormConfig, FormType } from '@mm-services/form/form-config';
 import { VoiceEntryDirective } from './voice-entry.directive';
+
+export const LOAD_FORM_RUNTIME = new InjectionToken<() => Promise<unknown>>('Load form widgets');
 
 const DEFAULT_FORM_ID = 'cht-form-id';
 
@@ -52,6 +54,7 @@ export class AppComponent {
     chtDatasourceService: CHTDatasourceService,
     private readonly enketoService: EnketoService,
     private readonly translateService: TranslateService,
+    @Inject(LOAD_FORM_RUNTIME) private readonly loadFormRuntime: () => Promise<unknown>,
     @Inject(DOCUMENT) private readonly document: Document,
   ) {
     this.chtDataSourceService = chtDatasourceService as unknown as CHTDatasourceServiceStub;
@@ -220,6 +223,8 @@ export class AppComponent {
         .then(() => this.renderForm());
     }
 
+    // Register the element immediately. Load widgets only once a complete form is present.
+    await this.loadFormRuntime();
     this.enketoForm = await this.enketoService.renderForm(this.formContext, this._user);
     this.onRender.emit();
   }

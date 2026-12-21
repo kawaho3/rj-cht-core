@@ -1,0 +1,26 @@
+syntax = "proto3";
+package internal.core.v1;
+
+// One ordered transfer per RPC. Send open_id, successive blocks and the final
+// digest, then half-close. A committed job can be reopened without sending data.
+service DedicatedZone {
+  rpc Transfer(stream Frame) returns (stream Progress);
+}
+
+message Frame {
+  oneof part {
+    string open_id = 1;
+    bytes block = 2;
+    string finish_sha256 = 3;
+  }
+}
+
+message Progress {
+  uint32 version = 1;
+  string event = 2;
+  string id = 3;
+  string status = 4;
+  uint32 received = 5;
+  string sha256 = 6;
+  string audit_checksum = 7;
+}

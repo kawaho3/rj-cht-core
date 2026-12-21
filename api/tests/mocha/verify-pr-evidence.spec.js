@@ -52,6 +52,15 @@ describe('CI Fail-Closed PR Evidence & Diff Validator', () => {
     expect(errs).to.have.lengthOf(5);
   });
 
+  it('rejects inconsistent, partial and malformed counters', () => {
+    for (const stats of [
+      { tests: 1 }, { tests: 'NaN', failures: 0, pending: 0 }, { tests: 1, failures: -1, pending: 0 },
+      { tests: 2, failures: 0, pending: 0, passes: 1 }
+    ]) {
+      expect(validator.validateTestReport({ stats })).not.to.be.empty;
+    }
+  });
+
   it('accepts clean diffs and valid JSON test reports, rejecting empty/failed/skipped reports', () => {
     const cleanDiff = '+++ b/api/src/routes/safe.js\n+const ok = true;\n';
     expect(validator.validateDiff(cleanDiff)).to.deep.equal([]);

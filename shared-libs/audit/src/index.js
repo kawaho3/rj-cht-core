@@ -2,6 +2,8 @@ const environment = require('@medic/environment');
 const PouchDB = require('pouchdb-core');
 PouchDB.plugin(require('pouchdb-adapter-http'));
 const { DOC_IDS } = require('@medic/constants');
+const logger = require('@medic/logger');
+const { isDeepStrictEqual } = require('node:util');
 
 const MAX_HISTORY_LIMIT = 10;
 
@@ -47,30 +49,113 @@ const getAuditHistoryEntry = ({ rev }, requestMetadata) => ({
   service: environment.getService(),
 });
 
-const write = async (auditQueue, requestMetadata) => {
-  auditQueue = auditQueue.filter(Boolean);
+const pending = new Map();
+const conflicted = result => result?.status === 409 || result?.error === 'conflict';
 
-  if (!auditQueue.length) {
+const save = async docs => {
+  const results = await db.bulkDocs(docs);
+  if (results?.length !== docs.length || docs.some((doc, index) => {
+    const result = results[index];
+    return !conflicted(result) && (!result?.ok || !result.rev || result.id !== doc._id);
+  })) {
+    throw new Error('Unconfirmed audit write');
+  }
+  return results;
+};
+
+// Publish the previous page before replacing the active history. A competing
+// writer can already have published it, in which case verify the exact entries.
+const rotate = async pages => {
+  const results = await save(pages);
+  const duplicates = pages.filter((page, index) => conflicted(results[index]));
+  if (duplicates.length) {
+    const { rows } = await db.allDocs({ keys: duplicates.map(page => page._id), include_docs: true });
+    for (const [index, page] of duplicates.entries()) {
+      if (!isDeepStrictEqual(rows[index]?.doc?.history, page.history)) {
+        throw new Error('Audit history mismatch');
+      }
+    }
+  }
+};
+
+// Archive only a full page observed in CouchDB. Publishing entries from an
+// uncommitted bulk request would leave a speculative archive if the CAS lost.
+const append = async (batches, remaining = 3) => {
+  const keys = [...batches.keys()];
+  const { rows } = await db.allDocs({ keys, include_docs: true });
+  const pages = [];
+  const consumed = new Map();
+  const current = keys.map((id, index) => {
+    const row = rows[index];
+    if (!row || (row.error && row.error !== 'not_found') ||
+        (row.key && row.key !== id) || (row.doc && row.doc._id !== id)) {
+      throw new Error('Unconfirmed audit read');
+    }
+    const doc = row.doc || getAuditDoc({ id });
+    const full = doc.history.length >= MAX_HISTORY_LIMIT;
+    if (full) {
+      pages.push({ ...doc, _id: doc._id + ':' + doc.history.at(-1).rev, _rev: undefined });
+    }
+    const history = full ? [] : [...doc.history];
+    const events = batches.get(id).slice(0, MAX_HISTORY_LIMIT - history.length);
+    consumed.set(id, events.length);
+    return { ...doc, history: history.concat(events) };
+  });
+  if (pages.length) {
+    await rotate(pages);
+  }
+  const results = await save(current);
+  const retry = new Map();
+  const next = new Map();
+  keys.forEach((id, index) => {
+    if (conflicted(results[index])) {
+      retry.set(id, batches.get(id));
+    } else {
+      const tail = batches.get(id).slice(consumed.get(id));
+      if (tail.length) {
+        next.set(id, tail);
+      }
+    }
+  });
+  if (retry.size && !remaining) {
+    throw new Error('Audit write conflict');
+  }
+  if (retry.size) {
+    await append(retry, remaining - 1);
+  }
+  if (next.size) {
+    await append(next);
+  }
+};
+
+const write = async (auditQueue, requestMetadata) => {
+  // Replication can deliver multiple leaves of the same document in one request.
+  // Send a single CAS per id so these leaves do not conflict with one another.
+  const batches = new Map();
+  for (const item of auditQueue.filter(Boolean)) {
+    if (!batches.has(item.id)) {
+      batches.set(item.id, []);
+    }
+    batches.get(item.id).push(getAuditHistoryEntry(item, requestMetadata));
+  }
+  if (!batches.size) {
     return;
   }
-
-  const ids = auditQueue.map((auditRecord) => auditRecord.id);
-  const existingAuditDocs = (await db.allDocs({ keys: ids, include_docs: true }));
-  const newAuditDocs = [];
-
-  auditQueue.forEach((audit, idx) => {
-    const auditDoc = existingAuditDocs.rows[idx].doc || getAuditDoc(audit);
-    if (auditDoc.history.length >= MAX_HISTORY_LIMIT) {
-      const oldRev = auditDoc.history.at(-1).rev;
-      newAuditDocs.push({ ...auditDoc, _id: `${auditDoc._id}:${oldRev}`, _rev: undefined });
-      auditDoc.history = [];
-    }
-
-    auditDoc.history.push(getAuditHistoryEntry(audit, requestMetadata));
-    newAuditDocs.push(auditDoc);
-  });
-  // todo handle conflicts?
-  await db.bulkDocs(newAuditDocs);
+  // Background callbacks overlap even for sequential HTTP writes. Serialize only
+  // intersecting batches in this process. Other replicas still use CouchDB CAS.
+  const keys = [...batches.keys()];
+  const previous = new Set(keys.map(id => pending.get(id)).filter(Boolean));
+  const work = Promise.allSettled([...previous]).then(() => append(batches));
+  keys.forEach(id => pending.set(id, work));
+  try {
+    await work;
+  } finally {
+    keys.forEach(id => {
+      if (pending.get(id) === work) {
+        pending.delete(id);
+      }
+    });
+  }
 };
 
 const recordAudit = async (body, requestMetadata) => {
@@ -87,10 +172,21 @@ const prepareBody = (monitoredUrl, requestBody, responseBody) => {
     requestBody = JSON.parse(requestBody);
   }
   if (requestBody.new_edits === false) {
+    // Replication responses may omit successful rows. Never infer success for
+    // an explicitly rejected id, or for a specific rejected conflicting leaf.
+    const rejected = new Map();
+    for (const row of responseBody || []) {
+      if (row.error) {
+        if (!rejected.has(row.id)) {
+          rejected.set(row.id, new Set());
+        }
+        rejected.get(row.id).add(row.rev || '*');
+      }
+    }
     return requestBody.docs.map(doc => ({
       id: doc._id,
       rev: doc._rev,
-      ok: true
+      ok: !rejected.get(doc._id)?.has('*') && !rejected.get(doc._id)?.has(doc._rev)
     }));
   }
 
@@ -182,8 +278,16 @@ const recordArchiving = async (ids, date) => {
   }
 };
 
+// The proxy may finish the client response before this callback completes.
+// Log a redacted failure even for detached callers. Awaiters still get the rejection.
+const observed = callback => (...args) => {
+  const result = callback(...args);
+  result.catch(() => logger.error('Audit write failed. Check audit database health and reconcile missing entries.'));
+  return result;
+};
+
 module.exports = {
-  fetchCallback,
-  expressCallback,
+  fetchCallback: observed(fetchCallback),
+  expressCallback: observed(expressCallback),
   recordArchiving,
 };

@@ -2,6 +2,8 @@
 !package.json
 !package-lock.json
 !node_modules/@medic
+!/core/dedicated/
+!/core/dedicated/**
 !/api/
 /api/tests/
 /api/build/static/webapp/service-worker.js

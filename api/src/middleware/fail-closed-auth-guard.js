@@ -1,45 +1,43 @@
 'use strict';
 
-const crypto = require('crypto');
+const crypto = require('node:crypto');
+const { identifier } = require('../services/prod-runtime');
 
-const SPOOFABLE_HEADERS = [
-  'x-actor-roles',
-  'x-actor-permissions',
-  'x-actor-id'
-];
+const SPOOFABLE_HEADERS = ['x-actor-roles', 'x-actor-permissions', 'x-actor-id', 'x-tenant-id'];
+const strong = key => typeof key === 'string' && Buffer.byteLength(key) >= 32;
 
-const hashApiKey = (rawKey) => crypto.createHash('sha256').update(String(rawKey)).digest('hex');
-
-const signBearerToken = (payload, signingSecret) => {
-  if (!signingSecret || typeof signingSecret !== 'string' || signingSecret.length < 16) {
-    throw new Error('Validated signingSecret (>= 16 chars) is required');
+// Lookup by a keyed digest. A leaked database does not provide a raw credential or offline verifier.
+const hashApiKey = (key, secret = process.env.CHT_PROD_API_KEY_PEPPER) => {
+  if (!strong(secret)) {
+    throw new Error('API key pepper required');
   }
-  const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', signingSecret).update(encodedPayload).digest('base64url');
-  return `${encodedPayload}.${sig}`;
+  return crypto.createHmac('sha256', secret).update(key).digest('hex');
 };
 
-const verifyBearerToken = (token, signingSecret) => {
-  if (!token || !signingSecret || typeof token !== 'string' || !token.includes('.')) {
+const signBearerToken = (payload, secret) => {
+  if (!strong(secret)) {
+    throw new Error('Signing secret required');
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const token = Buffer.from(JSON.stringify({ exp: now + 900, ...payload })).toString('base64url');
+  return token + '.' + crypto.createHmac('sha256', secret).update(token).digest('base64url');
+};
+
+const verifyBearerToken = (token, secret) => {
+  if (!strong(secret) || typeof token !== 'string' || token.length > 4096 ||
+    !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(token)) {
     return null;
   }
-  const parts = token.split('.');
-  if (parts.length !== 2) {
-    return null;
-  }
-  const [encodedPayload, providedSig] = parts;
-  const expectedSig = crypto.createHmac('sha256', signingSecret).update(encodedPayload).digest('base64url');
-  const providedBuf = Buffer.from(providedSig, 'utf8');
-  const expectedBuf = Buffer.from(expectedSig, 'utf8');
-  if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+  const [payload, sig] = token.split('.');
+  const expected = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+  if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig))) {
     return null;
   }
   try {
-    const claims = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
-    if (claims.exp && Date.now() >= Number(claims.exp) * 1000) {
-      return null;
-    }
-    if (!claims.tenantId || !claims.actorId || !Array.isArray(claims.roles)) {
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    const now = Math.floor(Date.now() / 1000);
+    if (!Number.isSafeInteger(claims.exp) || claims.exp <= now || claims.exp > now + 3600 ||
+      !identifier(claims.tenantId) || !identifier(claims.actorId) || !Array.isArray(claims.roles)) {
       return null;
     }
     return claims;
@@ -48,114 +46,63 @@ const verifyBearerToken = (token, signingSecret) => {
   }
 };
 
-const failClosedJson = (res, status, code, message) => {
+const resolve = async (deps, req) => {
+  const headers = req.headers;
+  if (headers['x-api-key'] !== undefined) {
+    const key = headers['x-api-key'];
+    if (!deps.lookupApiKeyByHash || !key || key.length > 512 || headers.authorization) {
+      return null;
+    }
+    const record = await deps.lookupApiKeyByHash(hashApiKey(key, deps.pepper));
+    if (!record || record.revoked || (record.expiresAt !== undefined &&
+      !(Date.parse(record.expiresAt) > Date.now()))) {
+      return null;
+    }
+    return { ...record, authMethod: 'api-key-hmac-sha256' };
+  }
+  if (headers.authorization !== undefined) {
+    const claims = headers.authorization.startsWith('Bearer ') &&
+      verifyBearerToken(headers.authorization.slice(7), deps.getSigningSecret());
+    return claims && { ...claims, authMethod: 'bearer-hmac-sha256' };
+  }
+  if (!headers.cookie || !deps.resolveSession) {
+    return null;
+  }
+  const user = await deps.resolveSession(req);
+  return user && { ...user, actorId: user.name, authMethod: 'couchdb-session' };
+};
+
+const createFailClosedAuthGuard = deps => ({ requiredRoles = [] } = {}) => async (req, res, next) => {
   res.set('Cache-Control', 'no-store');
-  return res.status(status).json({ error: { code, message } });
+  const deny = (status, code) => res.status(status).json({ error: { code } });
+  let identity;
+  try {
+    identity = await resolve(deps, req);
+  } catch (err) {
+    if (err.status === 401 || err.code === 401 || err.status === 404) {
+      return deny(401, 'UNAUTHENTICATED');
+    }
+    return deny(503, 'AUTH_UNAVAILABLE');
+  }
+  if (!identity || !identifier(identity.tenantId) || !identifier(identity.actorId)) {
+    return deny(401, 'UNAUTHENTICATED');
+  }
+  const { tenantId, actorId, roles, authMethod } = identity;
+  if (req.headers['x-tenant-id'] !== undefined && req.headers['x-tenant-id'] !== tenantId) {
+    return deny(403, 'TENANT_HEADER_MISMATCH');
+  }
+  if ([req.params, req.body, req.query].some(v => v && Object.hasOwn(v, 'tenantId') && v.tenantId !== tenantId)) {
+    return deny(403, 'TENANT_MISMATCH');
+  }
+  if (!Array.isArray(roles) || !roles.length ||
+    (requiredRoles.length && !requiredRoles.some(role => roles.includes(role)))) {
+    return deny(403, 'FORBIDDEN_ROLE');
+  }
+  for (const header of SPOOFABLE_HEADERS) {
+    delete req.headers[header];
+  }
+  req.principal = { tenantId, actorId, roles, authMethod };
+  return next();
 };
 
-const createFailClosedAuthGuard = (deps = {}) => {
-  const lookupApiKeyByHash = typeof deps.lookupApiKeyByHash === 'function' ? deps.lookupApiKeyByHash : null;
-  const resolveSession = typeof deps.resolveSession === 'function' ? deps.resolveSession : null;
-  const getSigningSecret = typeof deps.getSigningSecret === 'function'
-    ? deps.getSigningSecret
-    : () => process.env.CHT_AUTH_SIGNING_SECRET || '';
-
-  return (options = {}) => {
-    const requiredRoles = Array.isArray(options.requiredRoles) ? options.requiredRoles : [];
-
-    return async (req, res, next) => {
-      res.set('Cache-Control', 'no-store');
-      const headers = req.headers || {};
-
-      let principal = null;
-
-      // 1. Verified API Key via DB SHA-256 lookupHash
-      const apiKey = typeof headers['x-api-key'] === 'string' ? headers['x-api-key'].trim() : '';
-      if (apiKey && lookupApiKeyByHash) {
-        const keyHash = hashApiKey(apiKey);
-        const keyRecord = await lookupApiKeyByHash(keyHash);
-        if (keyRecord && !keyRecord.revoked && keyRecord.tenantId && keyRecord.actorId) {
-          principal = {
-            tenantId: keyRecord.tenantId,
-            actorId: keyRecord.actorId,
-            roles: Array.isArray(keyRecord.roles) ? keyRecord.roles : [],
-            authMethod: 'api-key-sha256'
-          };
-        }
-      }
-
-      // 2. Cryptographically verified Bearer HMAC-SHA256 token (validated env secret)
-      if (!principal && typeof headers.authorization === 'string' && headers.authorization.startsWith('Bearer ')) {
-        const token = headers.authorization.slice(7).trim();
-        const secret = getSigningSecret();
-        const claims = verifyBearerToken(token, secret);
-        if (claims) {
-          principal = {
-            tenantId: claims.tenantId,
-            actorId: claims.actorId,
-            roles: claims.roles,
-            authMethod: 'bearer-hmac-sha256'
-          };
-        }
-      }
-
-      // 3. Verified CouchDB session cookie via real auth resolver
-      if (!principal && headers.cookie && resolveSession) {
-        try {
-          const userCtx = await resolveSession(req);
-          if (userCtx && userCtx.name && userCtx.tenantId) {
-            principal = {
-              tenantId: userCtx.tenantId,
-              actorId: userCtx.name,
-              roles: Array.isArray(userCtx.roles) ? userCtx.roles : [],
-              authMethod: 'couchdb-session'
-            };
-          }
-        } catch {
-          principal = null;
-        }
-      }
-
-      // Never trust raw spoofable headers without real server-side credentials
-      if (!principal) {
-        return failClosedJson(res, 401, 'UNAUTHENTICATED', 'Valid server-verified credentials are required');
-      }
-
-      // Reject cross-tenant header mismatch
-      const claimedTenantHeader = typeof headers['x-tenant-id'] === 'string' ? headers['x-tenant-id'].trim() : '';
-      if (claimedTenantHeader && claimedTenantHeader !== principal.tenantId) {
-        return failClosedJson(res, 403, 'TENANT_HEADER_MISMATCH', 'x-tenant-id does not match authenticated tenant');
-      }
-
-      // Reject cross-tenant body/param mismatch
-      const requestedTenant = (req.params && req.params.tenantId) || (req.body && req.body.tenantId);
-      if (requestedTenant && requestedTenant !== principal.tenantId) {
-        return failClosedJson(res, 403, 'TENANT_MISMATCH', 'Cross-tenant access denied');
-      }
-
-      // Enforce non-empty roles and required RBAC role tier
-      if (!Array.isArray(principal.roles) || principal.roles.length === 0) {
-        return failClosedJson(res, 403, 'FORBIDDEN_ROLE', 'Authenticated principal has no assigned roles');
-      }
-      if (requiredRoles.length > 0 && !requiredRoles.some(r => principal.roles.includes(r))) {
-        return failClosedJson(res, 403, 'FORBIDDEN_ROLE', 'Insufficient role privileges');
-      }
-
-      // Strip spoofable headers from downstream handlers
-      for (const h of SPOOFABLE_HEADERS) {
-        delete req.headers[h];
-      }
-
-      req.principal = principal;
-      return next();
-    };
-  };
-};
-
-module.exports = {
-  SPOOFABLE_HEADERS,
-  hashApiKey,
-  signBearerToken,
-  verifyBearerToken,
-  createFailClosedAuthGuard
-};
+module.exports = { SPOOFABLE_HEADERS, hashApiKey, signBearerToken, verifyBearerToken, createFailClosedAuthGuard };

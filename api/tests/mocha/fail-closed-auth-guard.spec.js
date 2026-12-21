@@ -36,18 +36,20 @@ const requestJson = (server, method, path, headers = {}, body = null) => new Pro
 describe('Fail-Closed Auth, Tenant Isolation & RBAC Guard', () => {
   const TEST_SECRET = 'test-validated-env-secret-32chars!!';
   const RAW_API_KEY = 'cht_live_key_alpha_999';
-  const API_KEY_HASH = hashApiKey(RAW_API_KEY);
+  const API_KEY_HASH = hashApiKey(RAW_API_KEY, TEST_SECRET);
   let server;
 
   beforeEach(done => {
     const keyTable = new Map([
       [API_KEY_HASH, { tenantId: 'tenant-a', actorId: 'svc-a', roles: ['clinician'], revoked: false }],
-      [hashApiKey('empty_role_key'), { tenantId: 'tenant-a', actorId: 'norole', roles: [], revoked: false }]
+      [hashApiKey('empty_role_key', TEST_SECRET),
+        { tenantId: 'tenant-a', actorId: 'norole', roles: [], revoked: false }]
     ]);
 
     const guard = createFailClosedAuthGuard({
-      lookupApiKeyByHash: async (hash) => keyTable.get(hash) || null,
-      resolveSession: async (req) => {
+      pepper: TEST_SECRET,
+      lookupApiKeyByHash: (hash) => keyTable.get(hash) || null,
+      resolveSession: (req) => {
         if (req.headers.cookie === 'AuthSession=valid-session') {
           return { name: 'chw-maria', tenantId: 'tenant-a', roles: ['admin'] };
         }
@@ -57,6 +59,7 @@ describe('Fail-Closed Auth, Tenant Isolation & RBAC Guard', () => {
     });
 
     const app = express();
+    app.use(require('../../src/middleware/request-budget'));
     app.use(express.json());
     app.post('/protected', guard({ requiredRoles: ['clinician', 'admin'] }), (req, res) => {
       res.status(200).json({ principal: req.principal });
@@ -83,7 +86,7 @@ describe('Fail-Closed Auth, Tenant Isolation & RBAC Guard', () => {
   it('authenticates valid SHA-256 API key, HMAC Bearer token, and verified session cookie', async () => {
     const byKey = await requestJson(server, 'POST', '/protected', { 'x-api-key': RAW_API_KEY });
     expect(byKey.status).to.equal(200);
-    expect(byKey.body.principal.authMethod).to.equal('api-key-sha256');
+    expect(byKey.body.principal.authMethod).to.equal('api-key-hmac-sha256');
 
     const token = signBearerToken({ tenantId: 'tenant-a', actorId: 'doc-1', roles: ['clinician'] }, TEST_SECRET);
     const byBearer = await requestJson(server, 'POST', '/protected', { authorization: `Bearer ${token}` });

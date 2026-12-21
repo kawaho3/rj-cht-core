@@ -1,20 +1,13 @@
-# Repository Engineering & Security Controls
+# Repository engineering and security controls
 
-## In-Repo Automated Controls
-1. **`scripts/ci/verify-pr-evidence.mjs`** — Fail-closed PR body, git diff, and JSON test report validator:
-   - Blocks missing PR template sections or unchecked checklist items.
-   - Blocks `Closes #` / `Fixes #` / `Resolves #` on master tracker issues (`#1`, `#20`, `#21`, `#28`).
-   - Blocks `it.skip`, `test.skip`, `describe.skip`, `it.only`, `test.only`, `continue-on-error: true`, and added `TODO`/`FIXME`.
-   - Blocks raw spoofable identity/role headers (`x-actor-roles`, `x-actor-permissions`, unverified `x-tenant-id`/`x-actor-id`) in API handlers.
-   - Blocks non-cryptographic placeholder hashes (FNV-1a, MD5) used for security primitives.
-   - Blocks empty (0 tests), failing (>0 failures), or skipped (>0 skips) JSON test reports.
-2. **`.github/workflows/rj-cht-core-verification-gate.yml`** — Hardened two-job GitHub Actions workflow (`rj-cht-core Policy` + `rj-cht-core Verification Gate`) with pinned action SHAs, read-only `pull_request` trigger, `persist-credentials: false`, and `step-security/harden-runner`.
-3. **`api/src/middleware/fail-closed-auth-guard.js`** — Centralized fail-closed server-side auth, tenant isolation, and RBAC guard (`401 UNAUTHENTICATED`, `403 TENANT_MISMATCH`, `403 FORBIDDEN_ROLE`, `Cache-Control: no-store`).
-4. **`CODEOWNERS`** — Protects `.github/workflows/`, `scripts/ci/`, `ci/`, `docs/engineering/`, `api/src/middleware/fail-closed-auth-guard.js`, `AGENTS.md`, and `CONTRIBUTING.md`.
+Use [the shared runtime guide](production-runtime.md) for secrets, persistence and recovery and [the verification checklist](verification.md) for feature delivery.
 
-## Host-Side Branch Protection Activation
-Run locally with an authenticated GitHub CLI (`gh auth login`):
-```bash
-bash ci/protect-main.sh kawaho3/rj-cht-core
-bash ci/install-standing-guide.sh kawaho3/rj-cht-core
-```
+* `scripts/ci/review-integrity.js` checks the PR evidence fields, current head, required checklist and regression cases. Review the logs and saved results as well.
+* `scripts/ci/verify-pr-evidence.mjs` can inspect an exported PR body, a unified diff and JSON counters. The shared workflow passes a diff and test report. The separate review-integrity job owns live PR metadata.
+* `.github/workflows/rj-cht-core-verification-gate.yml` runs the database contract and browser tests with read-only access and pinned actions. The final job requires both jobs to succeed.
+* `api/src/middleware/fail-closed-auth-guard.js` resolves credentials server-side and checks identity and role scope. Any new feature needs its own permission policy and negative tests.
+* CODEOWNERS requests reviews for listed paths. Review requirements and required checks must also be enforced by the repository's active rulesets.
+
+## Maintainer checks
+
+Inspect active branch rules, required checks and bypasses before editing any repository settings. Compare the exact hosted job names to the proposed rules. Preserve existing checks and require an independent reviewer. The standing guide already exists at #28. Keep it open and update it in place. Issue installation and protection scripts are administrative operations and are not deployment steps.

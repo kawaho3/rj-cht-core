@@ -229,6 +229,22 @@ describe('server', () => {
 
       await utils.delayPromise(1000);
       await utils.listenForApi();
+
+      // /api/info can succeed while the reopened cluster still rejects proxied database reads.
+      const deadline = Date.now() + 30000;
+      for (;;) {
+        try {
+          const info = await utils.requestOnTestDb({ path: '/', signal: AbortSignal.timeout(3000) });
+          expect(info.db_name).to.equal(constants.DB_NAME);
+          expect(info.doc_count).to.be.at.least(0);
+          break;
+        } catch (err) {
+          if (![500, 502, 503, 504].includes(err.status) || Date.now() >= deadline) {
+            throw err;
+          }
+          await utils.delayPromise(500);
+        }
+      }
     });
   });
 

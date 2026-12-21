@@ -102,7 +102,23 @@ describe('Service worker cache', () => {
     const cacheDetails = await getCachedRequests();
 
     expect(cacheDetails.name.startsWith('cht-precache-v2-')).to.be.true;
+    // Webpack assigns a content-dependent ID to the lazy Angular workspace bundle.
+    // Require that exact module in cache without hardcoding a build-specific chunk number.
+    const workspace = await browser.execute(async cacheName => {
+      const cache = await caches.open(cacheName);
+      const chunks = (await cache.keys()).filter(req => /^\/\d+\.js$/.test(new URL(req.url).pathname));
+      const matches = [];
+      for (const request of chunks) {
+        const response = await cache.match(request);
+        if (response.ok && (await response.text()).includes('mm-feature-workspace')) {
+          matches.push(new URL(request.url).pathname);
+        }
+      }
+      return matches;
+    }, cacheDetails.name);
+    expect(workspace).to.have.lengthOf(1);
     expect(cacheDetails.urls.sort()).to.have.members([
+      workspace[0],
       '/',
       '/audio/alert.mp3',
       '/deploy-info.json',

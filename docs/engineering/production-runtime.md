@@ -12,7 +12,7 @@ PR #33 provides the shared service for #20 and #21. Each feature still needs an 
 | `CHT_PROD_DATABASE_URL` | PostgreSQL connection URI for this environment. Plan for ten pooled connections per API process. |
 | `CHT_PROD_KEYRING` | JSON object with an `active` key ID and `keys` mapping key IDs to distinct randomly generated secrets. Keep old versions for existing records, retries and restore points. |
 | `CHT_AUTH_SIGNING_SECRET` | A separate random signing secret for short-lived service tokens and events. Rotate with clients and archive the verification material for historical events. |
-| `CHT_PROD_API_KEY_PEPPER` | Independent secret for HMAC lookup. Reissue credentials before retiring a pepper. |
+| `CHT_PROD_API_KEY_PEPPER` | Independent pepper for asynchronous scrypt lookup. Reissue pre-release HMAC credentials when enabling this revision. |
 | `CHT_PROD_POLICIES` | JSON object keyed by installed route filename without extension. An empty object exposes no features. |
 
 Generate each secret independently from at least 32 random bytes. Use the same versions on every replica. Missing, reused or malformed secret values abort configured startup. Leave all five variables unset to run the existing CHT application without the shared service.
@@ -25,7 +25,7 @@ Generate each secret independently from at least 32 random bytes. Use the same v
 
 Serve only behind the configured trusted CHT proxy. Block direct access to the API port. An authenticated CHT account must have exactly one active facility and server-side roles. Here the facility is the tenant. Multi-facility access needs an explicit membership policy before enablement. Cookie writes require the same-site application header `X-CHT-Request: 1`. Restrict credentialed cross-origin access at the gateway.
 
-Service tokens use the server signing helper with tenantId, actorId, roles and a bounded numeric expiry. The independent API-key path reads a private `prod_api_key` record keyed by `makeApiKeyId(hashApiKey(rawKey, pepper))` with tenantId, actorId, roles, revoked set to false and an optional ISO expiresAt. Generate high-entropy keys, keep only the digest, set expiry and revoke the record when access ends.
+Service tokens use the server signing helper with tenantId, actorId, roles and a bounded numeric expiry. The independent API-key path reads a private `prod_api_key` record keyed by `makeApiKeyId(await hashApiKey(rawKey, pepper))` with tenantId, actorId, roles, revoked set to false and an optional ISO expiresAt. Generate high-entropy keys, keep only the digest, set expiry and revoke the record when access ends. Send exactly one credential per request. Per-process limits allow 30 API-key attempts per peer and 20 event verifications per actor in ten seconds. Reserve memory for four concurrent scrypt operations and respect Retry-After.
 
 Use `GET /api/v2/prod/catalog` and then `/api/v2/prod/<slug>`. Supply JSON and a fresh random `Idempotency-Key` for a new write. A retry must preserve actor, roles, method, resource and body. POST creates. PUT takes expectedVersion and status. DELETE takes expectedVersion. A 409 needs reconciliation or a refresh. Respect Retry-After on 429 and transient circuit failures. Replay receipts expire after 24 hours. Use a stable resource ID for longer retry horizons.
 

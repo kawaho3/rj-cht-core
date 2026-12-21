@@ -1,17 +1,23 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { promisify } = require('node:util');
+const { RateLimiterMemory, RateLimiterRes } = require('rate-limiter-flexible');
+const scrypt = promisify(crypto.scrypt);
+const apiBudget = new RateLimiterMemory({ points: 30, duration: 10, keyPrefix: 'api-key' });
+let activeLookups = 0;
 const { identifier } = require('../services/prod-runtime');
 
 const SPOOFABLE_HEADERS = ['x-actor-roles', 'x-actor-permissions', 'x-actor-id', 'x-tenant-id'];
 const strong = key => typeof key === 'string' && Buffer.byteLength(key) >= 32;
 
-// Lookup by a keyed digest. A leaked database does not provide a raw credential or offline verifier.
+// The deployment pepper is kept outside CouchDB. Bound the memory cost before accepting work.
 const hashApiKey = (key, secret = process.env.CHT_PROD_API_KEY_PEPPER) => {
   if (!strong(secret)) {
     throw new Error('API key pepper required');
   }
-  return crypto.createHmac('sha256', secret).update(key).digest('hex');
+  return scrypt(key, secret, 32, { N: 32768, r: 8, p: 1, maxmem: 48 * 1024 * 1024 })
+    .then(derived => derived.toString('hex'));
 };
 
 const signBearerToken = (payload, secret) => {
@@ -46,30 +52,55 @@ const verifyBearerToken = (token, secret) => {
   }
 };
 
-const resolve = async (deps, req) => {
-  const headers = req.headers;
-  if (headers['x-api-key'] !== undefined) {
-    const key = headers['x-api-key'];
-    if (!deps.lookupApiKeyByHash || !key || key.length > 512 || headers.authorization) {
-      return null;
-    }
-    const record = await deps.lookupApiKeyByHash(hashApiKey(key, deps.pepper));
-    if (!record || record.revoked || (record.expiresAt !== undefined &&
-      !(Date.parse(record.expiresAt) > Date.now()))) {
-      return null;
-    }
-    return { ...record, authMethod: 'api-key-hmac-sha256' };
-  }
-  if (headers.authorization !== undefined) {
-    const claims = headers.authorization.startsWith('Bearer ') &&
-      verifyBearerToken(headers.authorization.slice(7), deps.getSigningSecret());
-    return claims && { ...claims, authMethod: 'bearer-hmac-sha256' };
-  }
-  if (!headers.cookie || !deps.resolveSession) {
+const apiIdentity = async (deps, req, key) => {
+  if (!deps.lookupApiKeyByHash || !key || key.length > 512) {
     return null;
   }
-  const user = await deps.resolveSession(req);
+  await apiBudget.consume(req.ips?.at(-1) || req.ip);
+  if (activeLookups >= 4) {
+    throw new Error('API key verifier at capacity');
+  }
+  activeLookups++;
+  let hash;
+  try {
+    hash = await hashApiKey(key, deps.pepper);
+  } finally {
+    activeLookups--;
+  }
+  const record = await deps.lookupApiKeyByHash(hash);
+  if (!record || record.revoked !== false || (record.expiresAt !== undefined &&
+    !(Date.parse(record.expiresAt) > Date.now()))) {
+    return null;
+  }
+  return { ...record, authMethod: 'api-key-scrypt' };
+};
+
+const bearerIdentity = (deps, req, value) => {
+  const claims = value.startsWith('Bearer ') && verifyBearerToken(value.slice(7), deps.getSigningSecret());
+  return claims && { ...claims, authMethod: 'bearer-hmac-sha256' };
+};
+
+const sessionIdentity = async (deps, req) => {
+  const user = await deps.resolveSession?.(req);
   return user && { ...user, actorId: user.name, authMethod: 'couchdb-session' };
+};
+
+// Accept exactly one credential. Invalid or repeated credentials never trigger another method.
+const resolve = (deps, req) => {
+  const headers = req.headersDistinct || req.headers;
+  const values = name => [headers[name]].flat().filter(value => typeof value === 'string');
+  const credentials = [
+    ...values('x-api-key').map(value => ({ authenticate: apiIdentity, value })),
+    ...values('authorization').map(value => ({ authenticate: bearerIdentity, value })),
+    ...values('cookie').flatMap(value => value.split(';'))
+      .filter(part => /^\s*AuthSession=/.test(part))
+      .map(value => ({ authenticate: sessionIdentity, value }))
+  ];
+  if (credentials.length !== 1) {
+    return null;
+  }
+  const { authenticate, value } = credentials[0];
+  return authenticate(deps, req, value);
 };
 
 const createFailClosedAuthGuard = deps => ({ requiredRoles = [] } = {}) => async (req, res, next) => {
@@ -79,6 +110,10 @@ const createFailClosedAuthGuard = deps => ({ requiredRoles = [] } = {}) => async
   try {
     identity = await resolve(deps, req);
   } catch (err) {
+    if (err instanceof RateLimiterRes) {
+      res.set('Retry-After', String(Math.max(1, Math.ceil(err.msBeforeNext / 1000))));
+      return deny(429, 'API_KEY_RATE_LIMIT');
+    }
     if (err.status === 401 || err.code === 401 || err.status === 404) {
       return deny(401, 'UNAUTHENTICATED');
     }

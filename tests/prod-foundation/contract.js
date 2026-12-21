@@ -140,7 +140,7 @@ module.exports = (name, createDatabases) => describe(name, function() {
     assert.equal(catalog.data.features[0].canCreate, true);
     assert.deepEqual(catalog.data.features[0].transitions, []);
     const raw = unique();
-    const record = { _id: makeApiKeyId(hashApiKey(raw, config.pepper)), tenantId: tenant, actorId: actor,
+    const record = { _id: makeApiKeyId(await hashApiKey(raw, config.pepper)), tenantId: tenant, actorId: actor,
       type: 'prod_api_key', roles: ['chw'], revoked: false };
     const saved = await vault.put(record);
     const get = () => call('GET', '/metadata', undefined, unique(), null, { 'x-api-key': raw });
@@ -165,7 +165,7 @@ module.exports = (name, createDatabases) => describe(name, function() {
     assert.equal((await post({ 'X-CHT-Request': '1', 'Sec-Fetch-Site': 'cross-site' })).status, 403);
     assert.equal((await call('GET', '?tenantId=other')).status, 403);
     const raw = unique();
-    await vault.put({ _id: makeApiKeyId(hashApiKey(raw, config.pepper)), tenantId: tenant, actorId: actor,
+    await vault.put({ _id: makeApiKeyId(await hashApiKey(raw, config.pepper)), tenantId: tenant, actorId: actor,
       type: 'prod_api_key', roles: ['chw'], revoked: false, expiresAt: new Date(0).toISOString() });
     assert.equal((await call('GET', '', undefined, unique(), null, { 'x-api-key': raw })).status, 401);
   });
@@ -220,7 +220,8 @@ module.exports = (name, createDatabases) => describe(name, function() {
     const input = { title: 'retry', resourceId: 'second' };
     const key = unique();
     try {
-      await sql.query('ALTER TABLE prod_events ADD CONSTRAINT fixture_failure CHECK (units < 1) NOT VALID');
+      await sql.query('ALTER TABLE prod_events ADD CONSTRAINT fixture_failure ' +
+        "CHECK (event->'data'->>'resourceId' <> 'second') NOT VALID");
       const failed = await call('POST', '', input, key);
       assert.equal(failed.status, 503);
       assert.ok(!JSON.stringify(failed.data).includes('fixture_failure'));
@@ -236,6 +237,15 @@ module.exports = (name, createDatabases) => describe(name, function() {
     assert.equal((await call('GET', '?limit=999')).status, 400);
     const ledger = await call('GET', '/ledger?limit=1');
     assert.equal((await call('GET', '/ledger?cursor=' + ledger.data.nextCursor)).data.count, 4);
+  });
+
+  it('throttles repeated signature checks independently of tenant-wide operations', async () => {
+    const principal = { Authorization: bearer('chw', unique()) };
+    const verify = () => call('POST', '/verify-event', {}, unique(), null, principal);
+    const batch = await Promise.all(Array.from({ length: 21 }, verify));
+    assert.equal(batch.filter(result => result.status === 400).length, 20);
+    assert.equal(batch.filter(result => result.status === 429).length, 1);
+    assert.equal((await call('GET', '/metadata', undefined, unique(), null, principal)).status, 200);
   });
 
   it('shares request and breaker windows between instances and sweeps expired state', async () => {

@@ -1,6 +1,8 @@
 'use strict';
 
 const express = require('express');
+const { RateLimiterMemory, RateLimiterRes } = require('rate-limiter-flexible');
+const signatureBudget = new RateLimiterMemory({ points: 20, duration: 10, keyPrefix: 'verify-event' });
 const { setTimeout: delay } = require('node:timers/promises');
 const { ProdPostgresRepository } = require('../../repositories/prod-postgres-repository');
 const { withFeatureKey, identifier, fault, canonical, buildCloudEvent, verifyCloudEvent, validateSchema } =
@@ -111,7 +113,16 @@ const createFeatureRouter = (spec, deps) => {
   router.get('/ledger', async (req, res) => {
     res.json(await repository.listUsageLedger(req.principal.tenantId, pagination(req.query, true)));
   });
-  router.post('/verify-event', (req, res) => {
+  router.post('/verify-event', async (req, res) => {
+    const { tenantId, actorId } = req.principal;
+    try {
+      await signatureBudget.consume(tenantId + ':' + actorId);
+    } catch (err) {
+      if (!(err instanceof RateLimiterRes)) {
+        throw err;
+      }
+      throw fault(429, 'SIGNATURE_RATE_LIMIT', Math.max(1, Math.ceil(err.msBeforeNext / 1000)));
+    }
     const valid = verifyCloudEvent(req.body?.cloudEvent, secret, req.principal.tenantId, featureId);
     res.status(valid ? 200 : 400).json({ valid });
   });

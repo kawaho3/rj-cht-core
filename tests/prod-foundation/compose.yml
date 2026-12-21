@@ -13,12 +13,12 @@ services:
       timeout: 3s
     tmpfs: ["/var/lib/postgresql/data"]
   couchdb:
-    image: couchdb:3.5.4
+    build:
+      context: .
+      dockerfile: CouchDB.Dockerfile
     environment:
       COUCHDB_USER: cht
       COUCHDB_PASSWORD: ${DB_TEST_SECRET:?Disposable test password required}
-    volumes:
-      - ./single.ini:/opt/couchdb/etc/local.d/single.ini:ro
     ports: ["127.0.0.1:5984:5984"]
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5984/_up"]

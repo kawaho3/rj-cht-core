@@ -13,7 +13,9 @@ const validRoles = roles => Array.isArray(roles) && roles.length && roles.every(
 const descriptor = (spec, slug, policy) => {
   const { fields, readRoles, writeRoles, deleteRoles, transitions, initial } = policy;
   if (!identifier(spec.collection) || ![readRoles, writeRoles, deleteRoles, initial].every(validRoles) ||
-    !Array.isArray(transitions) || !fields || !spec.requiredFields.every(field => Object.hasOwn(fields, field)) ||
+    (policy.initialStatus !== undefined && !initial.includes(policy.initialStatus)) ||
+    !Array.isArray(transitions) || !fields || Array.isArray(fields) || typeof fields !== 'object' ||
+    !spec.requiredFields.every(field => Object.hasOwn(fields, field)) ||
     Object.keys(fields).some(k => !identifier(k) || ['tenantId', 'actorId', 'resourceId', 'expectedVersion',
       'status', 'currentState', 'constructor', 'prototype', '__proto__'].includes(k) ||
       !['string', 'number', 'boolean', 'object', 'array'].includes(fields[k])) ||
@@ -30,6 +32,15 @@ const describe = (info, principal) => ({
   canDelete: allowed(info.deleteRoles, principal),
   transitions: info.transitions.filter(t => allowed(t.roles, principal)).map(({ from, to }) => ({ from, to }))
 });
+
+const initialRecord = (record, policy) => {
+  // A stateless transform can opt in to an explicit server policy. Never override a returned status.
+  const status = Object.hasOwn(record, 'status') ? record.status : policy.initialStatus;
+  if (!policy.initial.includes(status)) {
+    throw fault(422, 'INVALID_INITIAL_STATE');
+  }
+  return { ...record, status };
+};
 
 const validateBody = (body, policy, required) => {
   validateSchema(body, required);
@@ -177,10 +188,7 @@ const createFeatureRouter = (spec, deps) => {
       const record = withFeatureKey(encryptionKey, key => spec.transformCreate(body, {
         tenantId, actorId, encryptionKey: key
       }));
-      if (!policy.initial.includes(record.status)) {
-        throw fault(422, 'INVALID_INITIAL_STATE');
-      }
-      return { ...record, encryptionKid: encryptionKey.active };
+      return { ...initialRecord(record, policy), encryptionKid: encryptionKey.active };
     };
     await resilience.assertCircuitClosed(tenantId);
     try {
@@ -201,4 +209,6 @@ const createFeatureRouter = (spec, deps) => {
   return router;
 };
 
-module.exports = { createFeatureRouter, descriptor, describe, transition, validateBody, pagination, sendError };
+module.exports = {
+  createFeatureRouter, descriptor, describe, transition, initialRecord, validateBody, pagination, sendError
+};

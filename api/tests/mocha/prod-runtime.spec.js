@@ -6,7 +6,8 @@ const {
   canonical, digest, encryptField, decryptField, keyContext, buildCloudEvent, verifyCloudEvent, withFeatureKey
 } = require('../../src/services/prod-runtime');
 const { readConfiguration } = require('../../src/services/prod-foundation');
-const { pagination, transition, descriptor, validateBody } = require('../../src/routes/prod/create-feature-router');
+const { pagination, transition, descriptor, validateBody, initialRecord } =
+  require('../../src/routes/prod/create-feature-router');
 const { signBearerToken, verifyBearerToken, hashApiKey } = require('../../src/middleware/fail-closed-auth-guard');
 const { validateMigrationSql } = require('../../src/repositories/prod-postgres-migration-runner');
 
@@ -92,6 +93,16 @@ describe('Shared feature contracts', () => {
     expect(approve('supervisor', 'draft').status).to.equal('reviewed');
     expect(() => approve('chw', 'draft')).to.throw('TRANSITION_FORBIDDEN');
     expect(() => approve('supervisor', 'closed')).to.throw('INVALID_TRANSITION');
+  });
+
+  it('requires explicit policy for transforms without a state and rejects attempted overrides', () => {
+    const configured = { ...policy, initialStatus: 'draft' };
+    expect(initialRecord({ bytes: 3 }, configured)).to.deep.equal({ bytes: 3, status: 'draft' });
+    expect(() => initialRecord({}, policy)).to.throw('INVALID_INITIAL_STATE');
+    expect(() => initialRecord({ status: 'approved' }, configured)).to.throw('INVALID_INITIAL_STATE');
+    expect(() => initialRecord({ status: null }, configured)).to.throw('INVALID_INITIAL_STATE');
+    expect(() => descriptor(spec, 'forms', { ...configured, initialStatus: 'approved' })).to.throw();
+    expect(() => descriptor(spec, 'forms', { ...configured, fields: [] })).to.throw();
   });
 
   it('bounds cursors and rejects SQL migrations with the wrong table or missing tombstones', () => {

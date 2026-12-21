@@ -1,3 +1,4 @@
+const { navigationTiming } = require('@utils/language-recovery');
 const utils = require('@utils');
 
 const submitButton = () => $('div.form-actions button.btn.btn-primary');
@@ -11,9 +12,16 @@ const defaultLanguageDropdown = () => $('#locale');
 const outgoingLanguageDropdown = () => $('#locale-outgoing');
 
 const goToLanguagesTab = async () => {
-  await browser.url(utils.getAdminBaseUrl() + 'display/languages');
-  await browser.refresh();
-  await addLanguageButton().waitForDisplayed();
+  try {
+    await browser.url(utils.getAdminBaseUrl() + 'display/languages');
+    await addLanguageButton().waitForDisplayed({ timeout: 30000 });
+  } catch (error) {
+    const timing = await browser.execute(navigationTiming).catch(() => null);
+    if (timing) {
+      error.message += ' Language navigation timings ' + JSON.stringify(timing);
+    }
+    throw error;
+  }
 };
 
 const addNewLanguage = async (code, name) => {

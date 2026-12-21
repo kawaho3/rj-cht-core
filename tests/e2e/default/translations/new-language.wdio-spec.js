@@ -1,3 +1,4 @@
+const { captureTranslation, restoreAll } = require('@utils/language-recovery');
 const languagesPage = require('@page-objects/default/translations/languages.wdio.page');
 const commonPage = require('@page-objects/default/common/common.wdio.page');
 const utils = require('@utils');
@@ -10,10 +11,12 @@ const messagesPage = require('@page-objects/default/sms/messages.wdio.page');
 
 const addTranslations = async (langCode, translations = {}) => {
   const waitForServiceWorker = await utils.waitForApiLogs(utils.SW_SUCCESSFUL_REGEX);
-  await utils.addTranslations(langCode, translations);
-
-  await waitForServiceWorker.promise;
-  await commonPage.closeReloadModal(true);
+  try {
+    await Promise.all([utils.addTranslations(langCode, translations), waitForServiceWorker.promise]);
+    await commonPage.closeReloadModal(true);
+  } finally {
+    waitForServiceWorker.cancel();
+  }
 };
 
 describe('Adding new language', () => {
@@ -21,6 +24,7 @@ describe('Adding new language', () => {
   const NEW_LANG_CODE = 'afr';
   let original;
   let profile;
+  let restore;
   const NEW_TRANSLATIONS = {
     'No messages found': 'Geen boodskappe gevind nie',
     'No contacts found': 'Geen mense gevind nie',
@@ -30,7 +34,9 @@ describe('Adding new language', () => {
 
   before(async () => {
     await loginPage.cookieLogin();
-    [original, profile] = await Promise.all([utils.getSettings(), utils.getUserDoc()]);
+    [original, profile, restore] = await Promise.all([
+      utils.getSettings(), utils.getUserDoc(), captureTranslation(utils.db, 'messages-' + NEW_LANG_CODE),
+    ]);
     await utils.enableLanguages([NEW_LANG_CODE]);
   });
 
@@ -39,12 +45,16 @@ describe('Adding new language', () => {
       return;
     }
     // These documents survive the generic database cleanup. Restore them even after a failed UI step.
-    await utils.revertSettings(true);
-    const current = await utils.getUserDoc();
-    if (current.language !== profile.language) {
-      await utils.saveDoc({ ...current, language: profile.language });
-    }
-    await utils.deleteDocs([`messages-${NEW_LANG_CODE}`]);
+    await restoreAll([
+      restore,
+      () => utils.revertSettings(true),
+      async () => {
+        const current = await utils.getUserDoc();
+        if (current.language !== profile.language) {
+          await utils.saveDoc({ ...current, language: profile.language });
+        }
+      }
+    ]);
     const [settings, restored] = await Promise.all([utils.getSettings(), utils.getUserDoc()]);
     expect(settings.locale).to.equal(original.locale);
     expect(settings.locale_outgoing).to.equal(original.locale_outgoing);

@@ -1,291 +1,241 @@
 'use strict';
 
-const crypto = require('crypto');
-const { EventEmitter } = require('events');
+const { relationshipCheck } = require('../../services/prod-relationships');
 const express = require('express');
-const { ProdCouchDbRepository } = require('../../repositories/prod-couchdb-repository');
-const { createProdAuthComposition } = require('../../middleware/prod-auth-composition');
-const {
-  buildCloudEvent,
-  verifyCloudEvent,
-  TenantResilienceControls,
-  validateSchema
-} = require('../../services/prod-runtime');
+const { rateLimit } = require('express-rate-limit');
+const { setTimeout: delay } = require('node:timers/promises');
+const { ProdPostgresRepository } = require('../../repositories/prod-postgres-repository');
+const { withFeatureKey, identifier, fault, canonical, buildCloudEvent, verifyCloudEvent, validateSchema } =
+  require('../../services/prod-runtime');
 
-const createFeatureRouter = (spec, deps = {}) => {
+// One budget across all feature aliases, additional to the shared tenant limit.
+const signatureBudget = rateLimit({
+  windowMs: 10000,
+  limit: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: req => req.principal.tenantId + ':' + req.principal.actorId,
+  handler: (req, res) => res.status(429).json({ error: { code: 'SIGNATURE_RATE_LIMIT' } })
+});
+
+const invalid = () => fault(400, 'VALIDATION_ERROR');
+const allowed = (roles, principal) => roles.some(role => principal.roles.includes(role));
+const validRoles = roles => Array.isArray(roles) && roles.length && roles.every(identifier);
+
+const descriptor = (spec, slug, policy) => {
+  const { fields, readRoles, writeRoles, deleteRoles, transitions, initial } = policy;
+  if (!identifier(spec.collection) || ![readRoles, writeRoles, deleteRoles, initial].every(validRoles) ||
+    (policy.initialStatus !== undefined && !initial.includes(policy.initialStatus)) ||
+    !Array.isArray(transitions) || !fields || Array.isArray(fields) || typeof fields !== 'object' ||
+    !spec.requiredFields.every(field => Object.hasOwn(fields, field)) ||
+    Object.keys(fields).some(k => !identifier(k) || ['tenantId', 'actorId', 'resourceId', 'expectedVersion',
+      'status', 'currentState', 'constructor', 'prototype', '__proto__'].includes(k) ||
+      !['string', 'number', 'boolean', 'object', 'array'].includes(fields[k])) ||
+    transitions.some(t => !identifier(t.from) || !identifier(t.to) || !validRoles(t.roles))) {
+    throw fault(500, 'INVALID_FEATURE_POLICY');
+  }
+  return { featureId: spec.featureId, slug, fields, required: spec.requiredFields, readRoles, writeRoles,
+    deleteRoles, transitions };
+};
+
+const describe = (info, principal) => ({
+  featureId: info.featureId, slug: info.slug, fields: info.fields, required: info.required,
+  canCreate: allowed(info.writeRoles, principal),
+  canDelete: allowed(info.deleteRoles, principal),
+  transitions: info.transitions.filter(t => allowed(t.roles, principal)).map(({ from, to }) => ({ from, to }))
+});
+
+const initialRecord = (record, policy) => {
+  // A stateless transform can opt in to an explicit server policy. Never override a returned status.
+  const status = Object.hasOwn(record, 'status') ? record.status : policy.initialStatus;
+  if (!policy.initial.includes(status)) {
+    throw fault(422, 'INVALID_INITIAL_STATE');
+  }
+  return { ...record, status };
+};
+
+const validateBody = (body, policy, required) => {
+  validateSchema(body, required);
+  canonical(body);
+  for (const [field, value] of Object.entries(body)) {
+    if (field === 'resourceId') {
+      continue;
+    }
+    const type = Array.isArray(value) ? 'array' : typeof value;
+    if (value === null || !Object.hasOwn(policy.fields, field) || type !== policy.fields[field]) {
+      throw invalid();
+    }
+  }
+};
+
+const transition = (policy, principal, previous, target) => {
+  const edge = policy.transitions.find(t => t.from === previous.status && t.to === target);
+  if (!edge) {
+    throw fault(409, 'INVALID_TRANSITION');
+  }
+  if (!allowed(edge.roles, principal)) {
+    throw fault(403, 'TRANSITION_FORBIDDEN');
+  }
+  return { status: target };
+};
+
+const pagination = (query, ledger = false) => {
+  const { cursor = '', limit = '25' } = query;
+  if (typeof limit !== 'string' || !/^[1-9]\d?$|^100$/.test(limit) || typeof cursor !== 'string' ||
+    (cursor && !(ledger ? /^\d{1,18}$/.test(cursor) : identifier(cursor)))) {
+    throw invalid();
+  }
+  return { limit: Number(limit), cursor };
+};
+
+const sendError = (err, req, res, next) => {
+  if (res.headersSent) {
+    return next(err);
+  }
+  const status = err.status || err.statusCode;
+  const safe = [400, 401, 403, 404, 409, 413, 415, 422, 429].includes(status);
+  if (err.retryAfterSec) {
+    res.set('Retry-After', String(err.retryAfterSec));
+  }
+  const code = err.code || err.errorCode;
+  const knownCode = typeof code === 'string' && /^[A-Z_0-9]{1,64}$/.test(code);
+  return res.status(safe ? status : 503).json({ error: {
+    code: safe && knownCode ? code : 'REQUEST_FAILED'
+  } });
+};
+
+const createFeatureRouter = (spec, deps) => {
   const router = express.Router();
-  const eventBus = deps.eventBus || new EventEmitter();
-  const repository = deps.repository || new ProdCouchDbRepository(deps.db || require('../../db'));
-  const authComp = deps.authComp || createProdAuthComposition({
-    repository,
-    chtAuth: deps.chtAuth || require('../../auth'),
-    getSigningSecret: deps.getSigningSecret,
-    getEncryptionKey: deps.getEncryptionKey
+  const { slug, policy, resilience, authComp, secret } = deps;
+  const authorize = relationshipCheck(deps);
+  const info = descriptor(spec, slug, policy);
+  const repository = new ProdPostgresRepository(deps, spec, slug);
+  const { featureId, collection, eventType } = spec;
+  router.use(authComp.guard({ requiredRoles: info.readRoles }));
+  router.use(async (req, res, next) => {
+    await resilience.consumeRateToken(req.principal.tenantId);
+    next();
   });
-  const resilience = deps.resilience || new TenantResilienceControls(deps.resilienceOptions);
-  const readGuard = authComp.guard({ requiredRoles: ['chw', 'clinician', 'supervisor', 'admin'] });
-  const writeGuard = authComp.guard({ requiredRoles: ['clinician', 'supervisor', 'admin'] });
-
-  const sendError = (res, err) => {
-    if (err && err.retryAfterSec) {
-      res.set('Retry-After', String(err.retryAfterSec));
-    }
-    return res.status((err && err.status) || 500).json({
-      error: { code: (err && err.code) || 'INTERNAL_ERROR', message: err.message }
-    });
-  };
-
-  router.get('/metadata', readGuard, (req, res) => {
-    const startMs = Date.now();
-    res.status(200).json({
-      featureId: spec.featureId,
-      collection: spec.collection,
-      eventType: spec.eventType,
-      circuitOpen: resilience.isCircuitOpen(req.principal.tenantId),
-      serverLatencyMs: Math.max(1, Date.now() - startMs)
-    });
-  });
-
-  router.get('/ledger', readGuard, async (req, res) => {
-    const startMs = Date.now();
-    try {
-      resilience.consumeRateToken(req.principal.tenantId);
-      const entries = await repository.listUsageLedger(req.principal.tenantId, spec.featureId);
-      return res.status(200).json({
-        entries,
-        count: entries.length,
-        serverLatencyMs: Math.max(1, Date.now() - startMs)
-      });
-    } catch (err) {
-      return sendError(res, err);
-    }
-  });
-
-  router.post('/verify-event', readGuard, (req, res) => {
-    try {
-      const valid = verifyCloudEvent(req.body && req.body.cloudEvent, authComp.getSigningSecret());
-      if (!valid) {
-        return res.status(400).json({ valid: false, code: 'INVALID_CLOUDEVENT_SIGNATURE' });
+  if (authorize) {
+    router.use(async (req, res, next) => {
+      const segment = req.path.split('/')[1];
+      const collection = !segment || ['metadata', 'ledger', 'stream', 'verify-event'].includes(segment.toLowerCase());
+      if (['GET', 'HEAD'].includes(req.method) || (req.method === 'POST' && segment)) {
+        await authorize(req.principal, 'view', collection || !identifier(segment) ? '*' : segment);
       }
-      return res.status(200).json({ valid: true });
-    } catch (err) {
-      return sendError(res, err);
-    }
-  });
-
-  router.get('/stream', readGuard, (req, res) => {
-    const { tenantId } = req.principal;
-    try {
-      resilience.consumeRateToken(tenantId);
-    } catch (err) {
-      return sendError(res, err);
-    }
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache, no-store');
-    res.setHeader('Connection', 'keep-alive');
-
-    const heartbeat = buildCloudEvent(
-      spec.featureId,
-      tenantId,
-      `${spec.eventType}.stream.ready`,
-      { collection: spec.collection },
-      authComp.getSigningSecret()
-    );
-    res.write(`event: cloudevent\ndata: ${JSON.stringify(heartbeat)}\n\n`);
-
-    if (req.query && req.query.once === 'true') {
-      return res.end();
-    }
-
-    const channel = `${tenantId}:${spec.featureId}`;
-    const onEvent = (cloudEvent) => {
-      res.write(`event: cloudevent\ndata: ${JSON.stringify(cloudEvent)}\n\n`);
-    };
-    eventBus.on(channel, onEvent);
-    req.on('close', () => {
-      eventBus.removeListener(channel, onEvent);
+      next();
     });
-    return undefined;
+  }
+  router.use(express.json({ limit: '128kb', inflate: false }));
+  router.get('/metadata', async (req, res) => {
+    const circuitOpen = await resilience.isCircuitOpen(req.principal.tenantId);
+    res.json({ ...describe(info, req.principal), collection, eventType, circuitOpen });
   });
-
-  router.get('/', readGuard, async (req, res) => {
-    const startMs = Date.now();
-    try {
-      resilience.consumeRateToken(req.principal.tenantId);
-      const items = await repository.listResources(req.principal.tenantId, spec.collection);
-      return res.status(200).json({
-        items,
-        count: items.length,
-        degraded: resilience.isCircuitOpen(req.principal.tenantId),
-        serverLatencyMs: Math.max(1, Date.now() - startMs)
-      });
-    } catch (err) {
-      return sendError(res, err);
-    }
+  router.get('/ledger', async (req, res) => {
+    res.json(await repository.listUsageLedger(req.principal.tenantId, pagination(req.query, true)));
   });
-
-  router.get('/:resourceId', readGuard, async (req, res) => {
-    const startMs = Date.now();
+  router.post('/verify-event', signatureBudget, (req, res) => {
+    const valid = verifyCloudEvent(req.body?.cloudEvent, secret, req.principal.tenantId, featureId);
+    res.status(valid ? 200 : 400).json({ valid });
+  });
+  router.get('/stream', async (req, res) => {
     const { tenantId } = req.principal;
-    try {
-      resilience.consumeRateToken(tenantId);
-      const item = await repository.getResource(tenantId, spec.collection, req.params.resourceId);
-      if (!item) {
-        return res.status(404).json({
-          error: { code: 'NOT_FOUND', message: 'Resource not found' }
-        });
-      }
-      return res.status(200).json({
-        item,
-        serverLatencyMs: Math.max(1, Date.now() - startMs)
-      });
-    } catch (err) {
-      return sendError(res, err);
-    }
-  });
-
-  router.post('/', writeGuard, async (req, res) => {
-    const startMs = Date.now();
-    const { tenantId, actorId } = req.principal;
-    try {
-      resilience.assertCircuitClosed(tenantId);
-      resilience.consumeRateToken(tenantId);
-      validateSchema(req.body, spec.requiredFields);
-
-      const idemKey = typeof req.headers['idempotency-key'] === 'string'
-        ? req.headers['idempotency-key'].trim()
-        : '';
-      if (idemKey) {
-        const cached = await repository.getIdempotencyRecord(tenantId, idemKey);
-        if (cached) {
-          return res.status(cached.statusCode).json({ ...cached.responseBody, idempotentReplay: true });
+    const query = { cursor: req.get('Last-Event-ID') || req.query.cursor };
+    const options = pagination(query, true);
+    res.set('Content-Type', 'text/event-stream');
+    res.set('X-Accel-Buffering', 'no');
+    const ready = buildCloudEvent(featureId, tenantId, eventType + '.stream.ready', { collection }, secret);
+    res.write('event: ready\ndata: ' + JSON.stringify(ready) + '\n\n');
+    // Bounded streams require periodic reauthentication. The ledger survives cross-replica reconnects.
+    const until = Date.now() + 25000;
+    do {
+      await authorize?.(req.principal, 'view');
+      const { entries } = await repository.listUsageLedger(tenantId, options);
+      for (const { seq, event } of entries) {
+        const frame = 'id: ' + seq + '\nevent: cloudevent\ndata: ' + JSON.stringify(event) + '\n\n';
+        if (res.destroyed || !res.write(frame)) {
+          return res.end();
         }
+        options.cursor = seq;
       }
-
-      const fallbackId = crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(12).toString('hex');
-      const resourceId = req.body.resourceId ? String(req.body.resourceId).trim() : fallbackId;
-
-      const domainData = spec.transformCreate(req.body, {
-        tenantId,
-        actorId,
-        encryptionKey: authComp.getEncryptionKey()
-      });
-      const created = await repository.createResource(tenantId, spec.collection, resourceId, domainData);
-      await repository.appendUsageLedger({
-        tenantId,
-        featureId: spec.featureId,
-        actorId,
-        units: 1,
-        eventType: spec.eventType
-      });
-      const cloudEvent = buildCloudEvent(
-        spec.featureId,
-        tenantId,
-        spec.eventType,
-        { resourceId, version: created.version },
-        authComp.getSigningSecret()
-      );
-      eventBus.emit(`${tenantId}:${spec.featureId}`, cloudEvent);
-      const responseBody = {
-        item: created,
-        cloudEvent,
-        serverLatencyMs: Math.max(1, Date.now() - startMs)
-      };
-      if (idemKey) {
-        await repository.saveIdempotencyRecord(tenantId, idemKey, spec.collection, 201, responseBody);
+      if (req.query.once === 'true' || res.destroyed) {
+        break;
       }
-      return res.status(201).json(responseBody);
-    } catch (err) {
-      if (!err.status || err.status >= 500) {
-        resilience.recordFailure(tenantId);
-      }
-      return sendError(res, err);
+      await delay(1500);
+    } while (!res.destroyed && Date.now() < until);
+    return res.end();
+  });
+  router.get('/', async (req, res) => {
+    res.json(await repository.listResources(req.principal.tenantId, pagination(req.query)));
+  });
+  router.get('/:resourceId', async (req, res) => {
+    if (!identifier(req.params.resourceId)) {
+      throw invalid();
     }
+    res.json({ item: await repository.getResource(req.principal.tenantId, req.params.resourceId) });
   });
 
-  router.put('/:resourceId', writeGuard, async (req, res) => {
-    const startMs = Date.now();
-    const { tenantId, actorId } = req.principal;
+  const write = async (req, res) => {
+    const { principal, method, body } = req;
+    const { tenantId, actorId } = principal;
+    const create = method === 'POST';
+    const key = req.get('Idempotency-Key');
+    let id = create ? body?.resourceId : req.params.resourceId;
+    if (!identifier(key) || (id !== undefined && (!identifier(id) ||
+      ['metadata', 'ledger', 'stream', 'verify-event'].includes(id.toLowerCase())))) {
+      throw invalid();
+    }
+    if (principal.authMethod === 'couchdb-session' &&
+      (req.get('X-CHT-Request') !== '1' || req.get('Sec-Fetch-Site') === 'cross-site')) {
+      throw fault(403, 'CSRF_REJECTED');
+    }
+    if (create) {
+      if (!allowed(info.writeRoles, principal)) {
+        throw fault(403, 'FORBIDDEN_ROLE');
+      }
+      validateBody(body, policy, spec.requiredFields);
+      if (spec.resolveId) {
+        id = spec.resolveId(body, principal);
+      }
+    } else {
+      const required = method === 'PUT' ? ['expectedVersion', 'status'] : ['expectedVersion'];
+      validateSchema(body, required);
+      if (Object.keys(body).length !== required.length || !Number.isSafeInteger(body.expectedVersion) ||
+        body.expectedVersion < 1 || (method === 'PUT' && !identifier(body.status))) {
+        throw invalid();
+      }
+      if (method === 'DELETE' && !allowed(info.deleteRoles, principal)) {
+        throw fault(403, 'FORBIDDEN_ROLE');
+      }
+    }
+    const transform = (previous, encryptionKey) => {
+      if (!create) {
+        return transition(policy, principal, previous, body.status);
+      }
+      const record = withFeatureKey(encryptionKey, key => spec.transformCreate(body, {
+        tenantId, actorId, encryptionKey: key
+      }));
+      return { ...initialRecord(record, policy), encryptionKid: encryptionKey.active };
+    };
+    await resilience.assertCircuitClosed(tenantId);
     try {
-      resilience.assertCircuitClosed(tenantId);
-      resilience.consumeRateToken(tenantId);
-      validateSchema(req.body, ['expectedVersion']);
-      const patch = spec.transformUpdate
-        ? spec.transformUpdate(req.body, { encryptionKey: authComp.getEncryptionKey() })
-        : { status: req.body.status || 'updated' };
-      const updated = await repository.updateResource(
-        tenantId,
-        spec.collection,
-        req.params.resourceId,
-        req.body.expectedVersion,
-        patch
-      );
-      await repository.appendUsageLedger({
-        tenantId,
-        featureId: spec.featureId,
-        actorId,
-        units: 1,
-        eventType: `${spec.eventType}.updated`
-      });
-      const cloudEvent = buildCloudEvent(
-        spec.featureId,
-        tenantId,
-        `${spec.eventType}.updated`,
-        { resourceId: updated.resourceId, version: updated.version },
-        authComp.getSigningSecret()
-      );
-      eventBus.emit(`${tenantId}:${spec.featureId}`, cloudEvent);
-      return res.status(200).json({
-        item: updated,
-        cloudEvent,
-        serverLatencyMs: Math.max(1, Date.now() - startMs)
-      });
+      const result = await repository.mutate({ principal, method, id: id || '', key, body, transform, authorize });
+      res.status(create ? 201 : 200).json(result);
     } catch (err) {
-      if (!err.status || err.status >= 500) {
-        resilience.recordFailure(tenantId);
+      if ((err.status || err.statusCode || 500) >= 500) {
+        await resilience.recordFailure(tenantId);
       }
-      return sendError(res, err);
+      throw err;
     }
-  });
-
-  router.delete('/:resourceId', writeGuard, async (req, res) => {
-    const startMs = Date.now();
-    const { tenantId, actorId } = req.principal;
-    try {
-      resilience.assertCircuitClosed(tenantId);
-      resilience.consumeRateToken(tenantId);
-      const deleted = await repository.softDeleteResource(tenantId, spec.collection, req.params.resourceId);
-      await repository.appendUsageLedger({
-        tenantId,
-        featureId: spec.featureId,
-        actorId,
-        units: 1,
-        eventType: `${spec.eventType}.deleted`
-      });
-      const cloudEvent = buildCloudEvent(
-        spec.featureId,
-        tenantId,
-        `${spec.eventType}.deleted`,
-        { resourceId: deleted.resourceId, version: deleted.version },
-        authComp.getSigningSecret()
-      );
-      eventBus.emit(`${tenantId}:${spec.featureId}`, cloudEvent);
-      return res.status(200).json({
-        deleted,
-        cloudEvent,
-        serverLatencyMs: Math.max(1, Date.now() - startMs)
-      });
-    } catch (err) {
-      if (!err.status || err.status >= 500) {
-        resilience.recordFailure(tenantId);
-      }
-      return sendError(res, err);
-    }
-  });
-
+  };
+  router.post('/', write);
+  router.put('/:resourceId', write);
+  router.delete('/:resourceId', write);
+  router.use((req, res) => res.sendStatus(404));
+  router.use(sendError);
   return router;
 };
 
 module.exports = {
-  createFeatureRouter
+  createFeatureRouter, descriptor, describe, transition, initialRecord, validateBody, pagination, sendError
 };

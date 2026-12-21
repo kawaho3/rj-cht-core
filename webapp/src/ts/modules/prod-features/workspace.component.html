@@ -1,0 +1,57 @@
+<section [attr.aria-busy]="busy">
+  <a routerLink="/prod/features">{{ 'prod.features' | translate }}</a>
+  <p role="status" *ngIf="busy">{{ 'prod.loading' | translate }}</p>
+  <p role="status" *ngIf="cacheError">{{ 'prod.cache' | translate }}</p>
+  <div role="alert" *ngIf="error">
+    {{ error | translate }}
+    <button type="button" [disabled]="busy" (click)="retry()">{{ 'prod.retry' | translate }}</button>
+    <button type="button" *ngIf="canRetry" [disabled]="busy" (click)="cancelRetry()">
+      {{ 'prod.cancel' | translate }}
+    </button>
+    <p *ngFor="let name of savedNames">{{ name }}</p>
+  </div>
+  <nav *ngIf="!feature && !busy && !error">
+    <p *ngIf="!features.length">{{ 'prod.empty' | translate }}</p>
+    <a *ngFor="let f of features" [routerLink]="['/prod/features', f.featureId.toLowerCase()]">
+      {{ f.slug.split('-').join(' ') }}
+    </a>
+  </nav>
+  <ng-container *ngIf="feature && !error">
+    <p *ngIf="feature.slug === 'rebac-isolation'">{{ 'relationships.scope' | translate }}</p>
+    <h2>{{ feature.slug.split('-').join(' ') }}</h2>
+    <p *ngIf="feature.canCreate && !simpleForm">{{ 'prod.specialized' | translate }}</p>
+    <form *ngIf="feature.canCreate && simpleForm" #form="ngForm" (ngSubmit)="form.valid && write()">
+      <label *ngFor="let field of feature.fields | keyvalue">{{ field.key }}
+        <select *ngIf="field.value === 'boolean'" [name]="field.key" [(ngModel)]="draft[field.key]"
+          [required]="feature.required.includes(field.key)">
+          <option [ngValue]="true">{{ 'yes' | translate }}</option>
+          <option [ngValue]="false">{{ 'no' | translate }}</option>
+        </select>
+        <input *ngIf="field.value === 'number'" type="number" [name]="field.key"
+          [required]="feature.required.includes(field.key)" [(ngModel)]="draft[field.key]">
+        <input *ngIf="field.value === 'string'" type="text" maxlength="4096" [name]="field.key"
+          autocomplete="off" [required]="feature.required.includes(field.key)" [(ngModel)]="draft[field.key]">
+      </label>
+      <button type="submit" [disabled]="busy || !form.valid">{{ 'prod.create' | translate }}</button>
+    </form>
+    <p *ngIf="!items.length && !busy">{{ 'prod.none' | translate }}</p>
+    <article *ngFor="let item of items">
+      <strong>{{ item.resourceId }}</strong> · {{ item.status }} · v{{ item.version }}
+      <ng-container *ngFor="let action of feature.transitions">
+        <button type="button" [disabled]="busy" *ngIf="action.from === item.status" (click)="write(item, action.to)">
+          {{ action.to }}
+        </button>
+      </ng-container>
+      <p *ngIf="feature.slug === 'rebac-isolation'">
+        <bdi>{{ item.subject }}</bdi> · {{ item.relation }} · <bdi>{{ item.objectType }}/{{ item.objectId }}</bdi>
+      </p>
+      <button type="button" *ngIf="feature.canDelete && confirming !== item.resourceId" [disabled]="busy"
+        (click)="confirming = item.resourceId">{{ 'prod.remove' | translate }}</button>
+      <ng-container *ngIf="feature.canDelete && confirming === item.resourceId">
+        <button type="button" [disabled]="busy" (click)="write(item)">{{ 'prod.confirm' | translate }}</button>
+        <button type="button" (click)="confirming = ''">{{ 'prod.cancel' | translate }}</button>
+      </ng-container>
+    </article>
+    <button *ngIf="nextCursor" [disabled]="busy" (click)="more()">{{ 'prod.more' | translate }}</button>
+  </ng-container>
+</section>

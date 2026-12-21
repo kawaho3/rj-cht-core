@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 
-const MASTER_TRACKERS = new Set(['1', '20', '21', '28']);
+const MASTER_TRACKERS = new Set(['1', '20', '21', '28', '34', '124']);
 
 export const validatePrBody = (bodyText) => {
   const errors = [];
@@ -96,9 +96,15 @@ export const validateTestReport = (reportObj) => {
     return ['Test report JSON is missing or invalid'];
   }
   const stats = reportObj.stats || reportObj;
-  const total = Number(stats.tests ?? stats.numTotalTests ?? 0);
-  const failures = Number(stats.failures ?? stats.numFailedTests ?? 0);
-  const pending = Number(stats.pending ?? stats.numPendingTests ?? stats.skipped ?? 0);
+  const total = stats.tests ?? stats.numTotalTests;
+  const failures = stats.failures ?? stats.numFailedTests;
+  const pending = stats.pending ?? stats.numPendingTests ?? stats.skipped;
+  if (![total, failures, pending].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    return ['Test report must contain nonnegative integer test, failure and pending counts'];
+  }
+  if (stats.passes !== undefined && stats.passes + failures + pending !== total) {
+    errors.push('Inconsistent test report totals');
+  }
 
   if (total <= 0) {
     errors.push('Test report contains 0 tests');
@@ -131,7 +137,7 @@ if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
   const errors = [];
   if (!opts.prBody && !opts.diff && !opts.testReport) {
-    console.error('Usage: verify-pr-evidence.mjs [--pr-body <file>] [--diff <file>] [--test-report <file>]');
+    process.stderr.write('Usage: verify-pr-evidence.mjs [--pr-body <file>] [--diff <file>] [--test-report <file>]\n');
     process.exit(1);
   }
   if (opts.prBody) {
@@ -145,8 +151,8 @@ if (isMain) {
     errors.push(...validateTestReport(parsed));
   }
   if (errors.length > 0) {
-    console.error('PR EVIDENCE GATE FAILED:\n- ' + errors.join('\n- '));
+    process.stderr.write('PR EVIDENCE GATE FAILED:\n- ' + errors.join('\n- ') + '\n');
     process.exit(1);
   }
-  console.log('PR EVIDENCE GATE PASSED');
+  process.stdout.write('PR EVIDENCE GATE PASSED\n');
 }

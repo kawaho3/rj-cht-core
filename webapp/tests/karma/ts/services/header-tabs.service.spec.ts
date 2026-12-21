@@ -31,6 +31,12 @@ describe('HeaderTabs service', () => {
 
   afterEach(() => sinon.restore());
 
+  it('exposes the production directory only when explicitly configured', async () => {
+    settingsService.get.resolves({ prod_features: true });
+    const tabs = await service.getSidebarTabs();
+    expect(tabs.filter(tab => tab.route === 'prod/features')).to.have.length(1);
+  });
+
   describe('getAuthorizedTabs()', () => {
     it('should return authorized tabs', async () => {
       authService.has.withArgs(['can_view_messages', 'can_view_messages_tab']).returns(true);

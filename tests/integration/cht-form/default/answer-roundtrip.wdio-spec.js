@@ -68,3 +68,15 @@ describe('Built form answers', () => {
     }
   }
 });
+
+describe('Lazy form runtime', () => {
+  it('defines the custom element before loading form widgets and renders on demand', async () => {
+    await browser.url('/');
+    const loaded = () => browser.execute(() => typeof window.EnketoForm === 'function');
+    await browser.execute(() => window.customElements.whenDefined('cht-form').then(() => true));
+    expect(await loaded()).to.equal(false);
+    await mockConfig.loadForm('default', 'test', 'answer_roundtrip');
+    await note().waitForDisplayed();
+    expect(await loaded()).to.equal(true);
+  });
+});

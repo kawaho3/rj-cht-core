@@ -1,3 +1,4 @@
+const { captureTranslation, restoreAll } = require('@utils/language-recovery');
 const languagesPage = require('@page-objects/default/translations/languages.wdio.page');
 const commonPage = require('@page-objects/default/common/common.wdio.page');
 const utils = require('@utils');
@@ -10,15 +11,20 @@ const messagesPage = require('@page-objects/default/sms/messages.wdio.page');
 
 const addTranslations = async (langCode, translations = {}) => {
   const waitForServiceWorker = await utils.waitForApiLogs(utils.SW_SUCCESSFUL_REGEX);
-  await utils.addTranslations(langCode, translations);
-
-  await waitForServiceWorker.promise;
-  await commonPage.closeReloadModal(true);
+  try {
+    await Promise.all([utils.addTranslations(langCode, translations), waitForServiceWorker.promise]);
+    await commonPage.closeReloadModal(true);
+  } finally {
+    waitForServiceWorker.cancel();
+  }
 };
 
 describe('Adding new language', () => {
   const NEW_LANG_NAME = 'Afrikaans';
   const NEW_LANG_CODE = 'afr';
+  let original;
+  let profile;
+  let restore;
   const NEW_TRANSLATIONS = {
     'No messages found': 'Geen boodskappe gevind nie',
     'No contacts found': 'Geen mense gevind nie',
@@ -28,7 +34,32 @@ describe('Adding new language', () => {
 
   before(async () => {
     await loginPage.cookieLogin();
+    [original, profile, restore] = await Promise.all([
+      utils.getSettings(), utils.getUserDoc(), captureTranslation(utils.db, 'messages-' + NEW_LANG_CODE),
+    ]);
     await utils.enableLanguages([NEW_LANG_CODE]);
+  });
+
+  after(async () => {
+    if (!original) {
+      return;
+    }
+    // These documents survive the generic database cleanup. Restore them even after a failed UI step.
+    await restoreAll([
+      restore,
+      () => utils.revertSettings(true),
+      async () => {
+        const current = await utils.getUserDoc();
+        if (current.language !== profile.language) {
+          await utils.saveDoc({ ...current, language: profile.language });
+        }
+      }
+    ]);
+    const [settings, restored] = await Promise.all([utils.getSettings(), utils.getUserDoc()]);
+    expect(settings.locale).to.equal(original.locale);
+    expect(settings.locale_outgoing).to.equal(original.locale_outgoing);
+    expect(settings.languages).to.deep.equal(original.languages);
+    expect(restored.language).to.equal(profile.language);
   });
 
   describe('admin app', () => {
@@ -41,7 +72,13 @@ describe('Adding new language', () => {
 
     it('should be set as Default language ', async () => {
       expect(await languagesPage.selectLanguage(languagesPage.defaultLanguageDropdown, NEW_LANG_CODE)).to.be.true;
+      const firstSave = await utils.getSettings();
+      expect(firstSave.locale).to.equal(NEW_LANG_CODE);
+      expect(firstSave.locale_outgoing).to.equal(original.locale_outgoing);
       expect(await languagesPage.selectLanguage(languagesPage.outgoingLanguageDropdown, NEW_LANG_CODE)).to.be.true;
+      const secondSave = await utils.getSettings();
+      expect(secondSave.locale).to.equal(NEW_LANG_CODE);
+      expect(secondSave.locale_outgoing).to.equal(NEW_LANG_CODE);
     });
   });
 

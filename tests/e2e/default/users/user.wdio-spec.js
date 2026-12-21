@@ -78,16 +78,27 @@ describe('User Test Cases ->', () => {
     });
 
     it('should add user with multiple places with permission', async () => {
+      const username = 'new_jack';
       await usersAdminPage.inputAddUserFields({
-        username: 'new_jack',
+        username,
         fullname: 'Jack',
         role: OFFLINE_USER_ROLE,
-        places: [districtHospital.name, districtHospital2.name    ],
+        places: [districtHospital.name, districtHospital2.name],
         contact: person.name,
         password: PASSWORD
       });
       await usersAdminPage.saveUser();
-      expect(await usersAdminPage.getAllUsernames()).to.include.members([USERNAME]);
+      expect(await usersAdminPage.getAllUsernames()).to.include.members([USERNAME, username]);
+      const [account, settings] = await Promise.all([
+        utils.usersDb.get(PREFIXES.COUCH_USER + username),
+        utils.getUserDoc(username),
+      ]);
+      for (const doc of [account, settings]) {
+        expect(doc.name).to.equal(username);
+        expect(doc.roles).to.include(OFFLINE_USER_ROLE);
+        expect(doc.contact_id).to.equal(person._id);
+        expect(doc.facility_id).to.have.members([districtHospital._id, districtHospital2._id]);
+      }
     });
 
     it('should hide and reveal password value, and add user with a revealed password', async () => {

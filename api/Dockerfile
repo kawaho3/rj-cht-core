@@ -12,6 +12,7 @@ WORKDIR /service
 
 # ID 1000 is 'node' user in node:22-alpine image
 
+COPY --chown=root:root --chmod=755  ./core/fhir ./core/fhir
 COPY vendor/openrosa-formlist ./api/vendor/openrosa-formlist
 COPY --chown=root:root --chmod=755  ./shared-libs ./shared-libs
 COPY --chown=root:root --chmod=755  node_modules/@medic ./node_modules/@medic

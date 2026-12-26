@@ -13,6 +13,7 @@ run_suite webapp/tests/mocha/unit/testingtests/andra-bot.spec.js
 run_suite webapp/tests/mocha/unit/testingtests/test-shared-libs-runner.spec.js
 run_suite api/tests/mocha/middleware/authorization.spec.js
 run_suite api/tests/mocha/services/messaging.spec.js
+run_suite api/tests/mocha/controllers/fhir-bridge.spec.js
 run_suite sentinel/tests/unit/schedule/index.spec.js
 run_suite sentinel/tests/unit/schedule/outbound.spec.js
 run_suite shared-libs/transitions/test/unit/transitions/mark_for_outbound.js

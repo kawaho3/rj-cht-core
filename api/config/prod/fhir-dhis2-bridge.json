@@ -1,0 +1,30 @@
+{
+  "fhir-dhis2-bridge": {
+    "fields": {
+      "receiptId": "string",
+      "receiptProof": "string"
+    },
+    "readRoles": [
+      "reporter",
+      "supervisor"
+    ],
+    "writeRoles": [
+      "reporter"
+    ],
+    "deleteRoles": [
+      "supervisor"
+    ],
+    "initial": [
+      "verified"
+    ],
+    "transitions": [
+      {
+        "from": "verified",
+        "to": "reviewed",
+        "roles": [
+          "supervisor"
+        ]
+      }
+    ]
+  }
+}

@@ -12,3 +12,6 @@ Read the [Mandatory Feature Implementation, Testing & Verification Guide](docs/f
 <!-- verification-standard:end -->
 
 Use the upstream [CHT documentation](https://docs.communityhealthtoolkit.org/contribute/) for general development guidance. This repository targets `main`. Keep master trackers #1 and #20 open. Link shared work with `Refs #N` and use `Closes #N` only for finished standalone issues.
+
+## 4-Layer Production Verification Standard
+See `docs/engineering/verification.md` and `docs/engineering/controls.md`. Keep incomplete PRs in Draft and ensure `node scripts/ci/verify-pr-evidence.mjs` exits `0`.

@@ -7,8 +7,8 @@ should();
 const service = require('../../../src/services/settings');
 const db = require('../../../src/db');
 const resources = require('../../../src/resources');
-// eslint-disable-next-line n/no-missing-require
-const defaults = require('../../../build/default-docs/settings.doc.json');
+const defaultsPath = path.resolve(__dirname, '../../../build/default-docs/settings.doc.json');
+const defaults = require(defaultsPath);
 const config = require('../../../src/config');
 
 let settings;

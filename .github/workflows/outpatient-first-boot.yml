@@ -1,14 +1,7 @@
 name: Outpatient first boot
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'config/outpatient-followup/**'
-      - 'docker-compose.local.yml'
-      - 'scripts/build/build-config.sh'
-      - 'scripts/build/Dockerfile.local'
-      - '.github/workflows/outpatient-first-boot.yml'
+  # The mandatory feature matrix already runs this stack on PRs and main.
   workflow_dispatch:
 
 permissions:

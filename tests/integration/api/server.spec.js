@@ -1,4 +1,6 @@
+const { replicationTrace } = require('@utils/replication-trace');
 const utils = require('@utils');
+const waitForDatabase = require('@utils/wait-for-database');
 const constants = require('@constants');
 const _ = require('lodash');
 const placeFactory = require('@factories/cht/contacts/place');
@@ -229,6 +231,11 @@ describe('server', () => {
 
       await utils.delayPromise(1000);
       await utils.listenForApi();
+
+      // /api/info can succeed while the reopened cluster still rejects proxied database reads.
+      const info = await waitForDatabase(utils.requestOnTestDb);
+      expect(info.db_name).to.equal(constants.DB_NAME);
+      expect(info.doc_count).to.be.at.least(0);
     });
   });
 
@@ -356,28 +363,38 @@ describe('server', () => {
       });
 
       it('should propagate ID via PouchDb requests', async () => {
-        const collectApiLogs = await utils.collectApiLogs(/replication/);
+        const collectApiLogs = await utils.collectApiLogs(/GET \/api\/v1\/replication\/get-ids/);
         const collectHaproxyLogs = await utils.collectHaproxyLogs(/.*/);
+        try {
+          const reply = await utils.request({ path: '/api/v1/replication/get-ids', ...reqOptions });
+          expect(reply.doc_ids_revs).to.be.an('array').that.is.not.empty;
+          const api = await collectApiLogs.until(lines => lines.some(line => line.includes('REQ: ') &&
+            lines.some(res => res.includes('RES: ') && getReqId(res) === getReqId(line))));
+          const reqID = getReqId(api.find(line => line.includes('REQ: ')) || '');
+          expect(reqID).to.match(/^[0-9a-f]{12}$/);
+          expect(api.filter(line => getReqId(line) === reqID)).to.have.length(2);
 
-        await utils.request({ path: '/api/v1/replication/get-ids', ...reqOptions });
-        await utils.delayPromise(500); // wait for everything to get logged
-
-        const apiLogs = (await collectApiLogs()).filter(log => log.length);
-        const haproxyLogs = (await collectHaproxyLogs()).filter(log => log.length);
-
-        const reqID = getReqId(apiLogs[0]);
-
-        const haproxyRequests = haproxyLogs.filter(entry => getReqId(entry) === reqID);
-        expect(haproxyRequests.length).to.be.at.least(10);
-        expect(haproxyRequests[0]).to.include('_session');
-        const lastRequests = haproxyRequests.slice(-7);
-        expect(lastRequests[0]).to.include('/medic-test/_design/medic/_view/contacts_by_depth');
-        expect(lastRequests[1]).to.include('/medic-test/_design/medic/_nouveau/docs_by_replication_key');
-        expect(lastRequests[2]).to.include('/medic-test-purged-cache/purged-docs-');
-        expect(lastRequests[3]).to.include('/medic-test-purged-role-');
-        expect(lastRequests[4]).to.include('/medic-test-logs/replication-count-');
-        expect(lastRequests[5]).to.include('/medic-test-logs/replication-count-');
-        expect(lastRequests[6]).to.include('/medic-test/_all_docs');
+          const proxy = await collectHaproxyLogs.until(lines => {
+            const requests = replicationTrace(lines, reqID);
+            return requests.length >= 10 && requests.at(-1).includes('/medic-test/_all_docs');
+          });
+          const haproxyRequests = replicationTrace(proxy, reqID);
+          expect(haproxyRequests.length).to.be.at.least(10);
+          expect(haproxyRequests[0]).to.include('_session');
+          const lastRequests = haproxyRequests.slice(-7);
+          expect(lastRequests[0]).to.include('/medic-test/_design/medic/_view/contacts_by_depth');
+          expect(lastRequests[1]).to.include('/medic-test/_design/medic/_nouveau/docs_by_replication_key');
+          expect(lastRequests[2]).to.include('/medic-test-purged-cache/purged-docs-');
+          expect(lastRequests[3]).to.include('/medic-test-purged-role-');
+          expect(lastRequests[4]).to.include('/medic-test-logs/replication-count-');
+          expect(lastRequests[5]).to.include('/medic-test-logs/replication-count-');
+          expect(lastRequests[6]).to.include('/medic-test/_all_docs');
+          expect(lastRequests[4]).to.include(',GET,');
+          expect(lastRequests[5]).to.include(',PUT,');
+        } finally {
+          collectApiLogs.cancel();
+          collectHaproxyLogs.cancel();
+        }
       });
 
       it('should propagate ID via couch requests', async () => {
@@ -410,27 +427,66 @@ describe('server', () => {
         expect(haproxyRequests[6]).to.include(`medic-test-user-${offlineUser.username}-meta/_security`);
       });
 
+      // A collector starts with --tail=1 and can include the previous meta request.
+      // Both streams must contain the current write before inspecting the exact sequence.
+      const proxyTrace = (id, api, proxy) => {
+        const lines = api.filter(line => line.includes('/' + id));
+        const reqID = getReqId(lines[0] || '');
+        const requests = reqID ? proxy.filter(line => getReqId(line) === reqID) : [];
+        return { lines, reqID, requests };
+      };
+
+      it('ignores the previous meta request and incomplete proxy traces', () => {
+        const old = 'aaaaaaaaaaaa';
+        const current = 'bbbbbbbbbbbb';
+        const api = ['RES: ' + old + ' PUT /user-meta/', 'REQ: ' + current + ' PUT /user-meta/the_doc-new'];
+        const proxy = [' ' + old + ' /_session', ' ' + current + ' /_session'];
+        const pending = proxyTrace('the_doc-new', api, proxy);
+        expect(pending.reqID).to.equal(current);
+        expect(pending.requests).to.deep.equal([proxy[1]]);
+        expect(proxyTrace('the_doc-missing', api, proxy).requests).to.deep.equal([]);
+        api.push('RES: ' + current + ' PUT /user-meta/the_doc-new');
+        proxy.push(' ' + current + ' /user-meta/the_doc-new');
+        const complete = proxyTrace('the_doc-new', api, proxy);
+        expect(complete.lines).to.deep.equal(api.slice(1));
+        expect(complete.requests).to.deep.equal(proxy.slice(1));
+      });
+
       it('should propagate ID via proxy', async () => {
-        const collectApiLogs = await utils.collectApiLogs(/meta/);
+        const id = 'the_doc-' + require('node:crypto').randomUUID();
+        const collectApiLogs = await utils.collectApiLogs(/the_doc-/);
         const collectHaproxyLogs = await utils.collectHaproxyLogs(/.*/);
+        try {
+          const result = await utils.request({
+            path: `/medic-user-${offlineUser.username}-meta/${id}`,
+            method: 'PUT',
+            body: { _id: id, value: true },
+            ...reqOptions,
+          });
+          expect(result.ok).to.equal(true);
+          expect(result.id).to.equal(id);
 
-        await utils.request({
-          path: `/medic-user-${offlineUser.username}-meta/the_doc`,
-          method: 'PUT',
-          body: { _id: 'the_doc', value: true },
-          ...reqOptions,
-        });
-        await utils.delayPromise(500); // wait for everything to get logged
+          const deadline = Date.now() + 10000;
+          let trace;
+          do {
+            const [api, proxy] = await Promise.all([collectApiLogs(), collectHaproxyLogs()]);
+            trace = proxyTrace(id, api, proxy);
+            if (trace.lines.length >= 2 && trace.requests.length >= 2) {
+              break;
+            }
+            await utils.delayPromise(50);
+          } while (Date.now() < deadline);
 
-        const apiLogs = (await collectApiLogs()).filter(log => log.length);
-        const haproxyLogs = (await collectHaproxyLogs()).filter(log => log.length);
-
-        const reqID = getReqId(apiLogs[0]);
-
-        const haproxyRequests = haproxyLogs.filter(entry => getReqId(entry) === reqID);
-        expect(haproxyRequests.length).to.equal(2);
-        expect(haproxyRequests[0]).to.include('_session');
-        expect(haproxyRequests[1]).to.include(`/medic-test-user-${offlineUser.username}-meta/the_doc`);
+          const { lines, reqID, requests: haproxyRequests } = trace;
+          expect(reqID).to.match(/^[0-9a-f]{12}$/);
+          expect(lines.map(getReqId)).to.deep.equal([reqID, reqID]);
+          expect(haproxyRequests.length).to.equal(2);
+          expect(haproxyRequests[0]).to.include('_session');
+          expect(haproxyRequests[1]).to.include(`/medic-test-user-${offlineUser.username}-meta/${id}`);
+        } finally {
+          collectApiLogs.cancel();
+          collectHaproxyLogs.cancel();
+        }
       });
     });
 
@@ -438,9 +494,11 @@ describe('server', () => {
 
   describe('api startup', () => {
     it('should start up with broken forms', async () => {
+      // Start a fresh changes feed after the DNS tests have stopped all three CouchDB nodes.
+      await utils.stopApi();
+      await utils.startApi();
       const waitForLogs = await utils.waitForApiLogs(/Failed to update xform/);
-
-      const formName = 'broken';
+      const formName = 'broken-' + require('node:crypto').randomUUID();
       const formDoc = {
         _id: `form:${formName}`,
         title: formName,
@@ -452,11 +510,23 @@ describe('server', () => {
           },
         },
       };
-      await utils.db.put(formDoc); // don't use utils.saveDoc because that actually waits for good forms
-      await waitForLogs.promise;
-
-      await utils.stopApi();
-      await utils.startApi();
-    }); 
+      let receipt;
+      try {
+        // saveDoc waits for successful form generation, which is impossible for this fixture.
+        receipt = await utils.db.put(formDoc);
+        expect(receipt.ok).to.equal(true);
+        await waitForLogs.promise;
+        await utils.stopApi();
+        await utils.startApi();
+        const stored = await utils.db.get(formDoc._id);
+        expect(stored._rev).to.equal(receipt.rev);
+        expect(stored._attachments).to.have.keys(['xml']);
+      } finally {
+        waitForLogs.cancel();
+        if (receipt?.ok) {
+          await utils.db.remove(await utils.db.get(formDoc._id));
+        }
+      }
+    });
   });
 });

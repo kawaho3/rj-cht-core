@@ -14,7 +14,7 @@ describe('Content Security Policy', () => {
   it('Telemetry script is not blocked by Content Security Policy', async () => {
     await browserLogUtils.saveBrowserLogs(['error', 'warning', 'debug']);
     await commonPage.waitForPageLoaded();
-    const logEntries = browserLogUtils.getLogEntries();
+    const logEntries = await browserLogUtils.getLogEntries();
     logEntries.forEach(entry => {
       expect(entry).to.not.include('Refused to execute inline script');
     });

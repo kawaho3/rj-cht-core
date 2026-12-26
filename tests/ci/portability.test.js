@@ -60,3 +60,21 @@ test('WDIO rejects lost workers, unfinished entries, memory overruns and slow re
   const slow = data.flat().map(s => s.name.startsWith('contacts') ? { ...s, duration: 1501 } : s);
   assert.throws(() => budget.verify(slow), /contacts - third load exceeded 1500/);
 });
+
+test('performance retries preserve diagnostics without duplicating successful worker measurements', t => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'cht-retry-'));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const dir = budget.start(parent);
+  const sample = [{ name: 'initial replication with tasks', duration: 100 }];
+  budget.saveAttempt(dir, [sample], 1);
+  assert.equal(fs.readdirSync(dir).length, 0);
+  const failures = dir + '-failed-attempts';
+  const [file] = fs.readdirSync(failures);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(failures, file), 'utf8')).entries, sample);
+  assert.throws(() => budget.collect(dir), /expected 2 samples/);
+  assert.throws(() => budget.saveAttempt(dir, [sample], undefined), /runner outcome/);
+  assert.throws(() => budget.saveAttempt(dir, [], 0), /no suites/);
+  budget.saveAttempt(dir, [sample], 0);
+  assert.equal(fs.readdirSync(dir).length, 1);
+  assert.throws(() => budget.collect(dir), /expected 2 samples/);
+});

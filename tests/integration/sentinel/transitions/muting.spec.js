@@ -1887,7 +1887,7 @@ describe('muting', () => {
         });
     });
 
-    it('should work with circular client-side muting', () => {
+    it('should work with circular client-side muting', async () => {
       // the code should not produce this, this would be a result of manual tampering with the data.
       // nevertheless ...
 
@@ -1899,103 +1899,109 @@ describe('muting', () => {
         },
       };
 
-      const clinic = {
-        _id: 'new_clinic',
-        name: 'new_clinic',
-        type: CONTACT_TYPES.CLINIC,
-        place_id: 'the_new_clinic',
-        parent: { _id: 'health_center', parent: { _id: 'district_hospital' } },
-        contact: {
-          _id: 'new_person',
+      await utils.updateSettings(settings, { ignoreReload: 'sentinel' });
+      // Exercise each delivery order independently. Reusing report IDs can replay
+      // history from a preceding fixture instead of the missing report in this case.
+      for (const order of ['012', '021', '102', '120', '201', '210']) {
+        const suffix = uuid();
+        const clinicId = 'clinic-' + suffix;
+        const personId = 'person-' + suffix;
+        const patientId = 'patient-' + suffix;
+        const placeId = 'place-' + suffix;
+        const muteId = 'mute-' + suffix;
+        const unmuteId = 'unmute-' + suffix;
+        const clinic = {
+          _id: clinicId,
+          name: clinicId,
+          type: CONTACT_TYPES.CLINIC,
+          place_id: placeId,
+          parent: { _id: 'health_center', parent: { _id: 'district_hospital' } },
+          contact: {
+            _id: personId,
+            parent: {
+              _id: clinicId,
+              parent: { _id: 'health_center', parent: { _id: 'district_hospital' } }
+            }
+          },
+          reported_date: new Date().getTime(),
+          muting_history: {
+            server_side: { muted: false },
+            client_side: [
+              { report_id: muteId, muted: true, date: 1000 },
+              { report_id: unmuteId, muted: false, date: 2000 },
+              { report_id: muteId, muted: true, date: 4000 },
+            ],
+            last_update: 'client_side',
+          },
+        };
+
+        const person = {
+          _id: personId,
+          type: 'person',
+          name: personId,
+          patient_id: patientId,
           parent: {
-            _id: 'new_clinic',
+            _id: clinicId,
             parent: { _id: 'health_center', parent: { _id: 'district_hospital' } }
+          },
+          reported_date: new Date().getTime(),
+          muted: 3000,
+          muting_history: {
+            client_side: [
+              { report_id: muteId, muted: true, date: 1000 },
+              { report_id: unmuteId, muted: false, date: 2000 },
+              { report_id: muteId, muted: true, date: 4000 },
+            ],
+            last_update: 'client_side',
           }
-        },
-        reported_date: new Date().getTime(),
-        muting_history: {
-          server_side: { muted: false },
-          client_side: [
-            { report_id: 'mutes_clinic', muted: true, date: 1000 },
-            { report_id: 'unmutes_person', muted: false, date: 2000 },
-            { report_id: 'mutes_clinic', muted: true, date: 4000 },
-          ],
-          last_update: 'client_side',
-        },
-      };
+        };
 
-      const person = {
-        _id: 'new_person',
-        type: 'person',
-        name: 'new_person',
-        patient_id: 'the_new_person',
-        parent: {
-          _id: 'new_clinic',
-          parent: { _id: 'health_center', parent: { _id: 'district_hospital' } }
-        },
-        reported_date: new Date().getTime(),
-        muted: 3000,
-        muting_history: {
-          client_side: [
-            { report_id: 'mutes_clinic', muted: true, date: 1000 },
-            { report_id: 'unmutes_person', muted: false, date: 2000 },
-            { report_id: 'mutes_clinic', muted: true, date: 4000 },
-          ],
-          last_update: 'client_side',
-        }
-      };
+        const reports = [
+          {
+            _id: unmuteId,
+            type: DOC_TYPES.DATA_RECORD,
+            content_type: 'xml',
+            form: 'unmute',
+            fields: {
+              patient_id: patientId,
+            },
+            reported_date: 2000,
+            client_side_transitions: {
+              muting: true
+            },
+          },
+        ];
 
-      const reports = [
-        {
-          _id: 'unmutes_person',
+        const mutesClinic =  {
+          _id: muteId,
           type: DOC_TYPES.DATA_RECORD,
           content_type: 'xml',
-          form: 'unmute',
+          form: 'mute',
           fields: {
-            patient_id: 'the_new_person',
+            place_id: placeId,
           },
-          reported_date: 2000,
+          reported_date: 1000,
           client_side_transitions: {
             muting: true
           },
-        },
-      ];
+        };
 
-      const mutesClinic =  {
-        _id: 'mutes_clinic',
-        type: DOC_TYPES.DATA_RECORD,
-        content_type: 'xml',
-        form: 'mute',
-        fields: {
-          place_id: 'the_new_clinic',
-        },
-        reported_date: 1000,
-        client_side_transitions: {
-          muting: true
-        },
-      };
-
-      const reportIds = reports.map(r => r._id);
-      const docs = _.shuffle([clinic, person, ...reports]);
-
-      return utils
-        .updateSettings(settings, { ignoreReload: 'sentinel' })
-        .then(() => utils.saveDocs(docs))
-        .then(() => sentinelUtils.waitForSentinel(reportIds))
-        .then(() => utils.getDocs([clinic._id, person._id]))
-        .then(([ updatedClinic, updatedPerson ]) => {
-          // nothing changed
-          chai.expect(updatedClinic.muted).to.be.undefined;
-          chai.expect(updatedPerson.muted).to.be.undefined;
-        })
-        .then(() => utils.saveDoc(mutesClinic))
-        .then(() => sentinelUtils.waitForSentinel())
-        .then(() => utils.getDocs([clinic._id, person._id]))
-        .then(([ updatedClinic, updatedPerson ]) => {
-          // nothing changed
-          chai.expect(updatedClinic.muted).to.be.ok;
-          chai.expect(updatedPerson.muted).to.be.ok;
-        });
+        const batch = [clinic, person, ...reports];
+        await utils.saveDocs([...order].map(index => batch[Number(index)]));
+        await sentinelUtils.waitForSentinel(batch.map(doc => doc._id));
+        const ids = [clinicId, personId];
+        const [beforeClinic, beforePerson] = await utils.getDocs(ids);
+        chai.expect(beforeClinic.muted, order).to.be.undefined;
+        chai.expect(beforePerson.muted, order).to.be.undefined;
+        chai.expect(beforePerson.muting_history.server_side.muted, order).to.equal(false);
+        await utils.saveDoc(mutesClinic);
+        await sentinelUtils.waitForSentinel();
+        const [afterClinic, afterPerson] = await utils.getDocs(ids);
+        chai.expect(afterClinic.muted, order).to.be.ok;
+        chai.expect(afterPerson.muted, order).to.be.ok;
+        chai.expect(afterClinic.muting_history.server_side.muted, order).to.equal(true);
+        chai.expect(afterPerson.muting_history.server_side.muted, order).to.equal(true);
+      }
     });
   });
 });

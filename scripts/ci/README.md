@@ -48,7 +48,19 @@ Run the same instance command with `payments`, `sync` or `archive` when present.
 
 Read the [mandatory guide](../../docs/feature-verification.md) and [checklist](PR_CHECKLIST.md). The [combined ruleset](../../.github/rulesets/mandatory-quality.json) supersedes the two individual examples. Keep unrelated branch requirements in force.
 
+Run `node --test tests/ci/verification.test.js` after changing test discovery. A previous comparison missed an extra checkout input that could run the base revision. It also allowed a workspace test command to be replaced, a browser suite to disappear, and an assertion to compare a field with itself. The policy now compares action inputs, retained step order, immutable pins, workspace commands, runner filters and suite membership. Adding a spec in a new browser directory requires registering it in an active suite. The default Chrome matrix must select every tracked default browser spec, and every pattern must match. Stage new files first.
+
+The slow interrupted pull appears in both the general exclusion list and the dedicated replication list. Comparing filenames alone missed removal from the latter. Check the suite that actually runs each case. When changing browser settings, read back the saved setting for each specific control and restore the original user state. When creating an account, match its exact identifier and both documents. For a simulated outage, verify the intended failure and a later successful, durable operation.
+
 ### Enforcement on main
+
+The unverified items field accepts only `None` or `None.` once every required outcome is verified. A local pass with an outstanding provider or deployment requirement keeps the PR open.
+
+The [request budget](../../api/src/middleware/request-budget.js) limits each network peer to 1,200 requests per second per API process. It leaves space for a 512-read batch and browser assets. The separate login limits remain in effect. Keep the API behind CHT nginx, which appends its peer to the forwarded address chain. Shared gateways may need capacity planning. Test bursts and recovery with `UNIT_TEST_ENV=1 ./node_modules/.bin/mocha --fail-zero --forbid-only --forbid-pending api/tests/mocha/middleware/request-budget.spec.js`.
+
+The audit regression runs 27 writes against a single record and verifies every revision across three pages. It repeats this with 27 leaves in one replication request, checks rejected rows and races two page rotations. Run `UNIT_TEST_ENV=1 ./node_modules/.bin/mocha --fail-zero --forbid-only --forbid-pending shared-libs/audit/test/index.js`. Audit writes can outlive the HTTP response. Investigate audit failure logs, check database health and reconcile missing entries before declaring recovery. An in-process queue cannot recover work lost on termination.
+
+The required feature matrix owns the form studio and outpatient installations. Their separate workflows remain available for targeted manual runs. A PR runs each installation once. The review check also compares job runners, outputs and step inputs with the base to prevent a gate from evaluating substituted results.
 
 The rule targets only main. Require an up-to-date PR, resolved conversations, an independent approval that expires on new commits, no bypass, no branch deletion or force pushes and five checks from GitHub Actions. Check that another reviewer with write access is available before enabling mandatory approval. In Settings → Rules → Rulesets import the combined definition or add the same checks to the active branch rule. Inspect existing settings before applying changes. A repository administrator can create the ruleset once and confirm effective checks.
 

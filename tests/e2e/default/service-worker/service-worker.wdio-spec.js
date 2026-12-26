@@ -102,7 +102,31 @@ describe('Service worker cache', () => {
     const cacheDetails = await getCachedRequests();
 
     expect(cacheDetails.name.startsWith('cht-precache-v2-')).to.be.true;
+    // Webpack assigns a content-dependent ID to each lazy Angular bundle.
+    // Require both modules in cache without hardcoding a build-specific chunk number.
+    const bundles = await browser.execute(async cacheName => {
+      const cache = await caches.open(cacheName);
+      const chunks = (await cache.keys()).filter(req => /^\/\d+\.js$/.test(new URL(req.url).pathname));
+      const matches = { workspace: [], application: [] };
+      for (const request of chunks) {
+        const response = await cache.match(request);
+        const source = response.ok && await response.text();
+        const file = new URL(request.url).pathname;
+        if (source && source.includes('mm-feature-workspace')) {
+          matches.workspace.push(file);
+        }
+        if (source && source.includes('app-root') && source.includes('mm-header')) {
+          matches.application.push(file);
+        }
+      }
+      return matches;
+    }, cacheDetails.name);
+    expect(bundles.workspace).to.have.lengthOf(1);
+    expect(bundles.application).to.have.lengthOf(1);
+    expect(bundles.application[0]).to.not.equal(bundles.workspace[0]);
     expect(cacheDetails.urls.sort()).to.have.members([
+      bundles.workspace[0],
+      bundles.application[0],
       '/',
       '/audio/alert.mp3',
       '/deploy-info.json',

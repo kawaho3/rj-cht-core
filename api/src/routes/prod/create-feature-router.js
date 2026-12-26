@@ -1,5 +1,6 @@
 'use strict';
 
+const { relationshipCheck } = require('../../services/prod-relationships');
 const express = require('express');
 const { rateLimit } = require('express-rate-limit');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -106,6 +107,7 @@ const sendError = (err, req, res, next) => {
 const createFeatureRouter = (spec, deps) => {
   const router = express.Router();
   const { slug, policy, resilience, authComp, secret } = deps;
+  const authorize = relationshipCheck(deps);
   const info = descriptor(spec, slug, policy);
   const repository = new ProdPostgresRepository(deps, spec, slug);
   const { featureId, collection, eventType } = spec;
@@ -114,6 +116,16 @@ const createFeatureRouter = (spec, deps) => {
     await resilience.consumeRateToken(req.principal.tenantId);
     next();
   });
+  if (authorize) {
+    router.use(async (req, res, next) => {
+      const segment = req.path.split('/')[1];
+      const collection = !segment || ['metadata', 'ledger', 'stream', 'verify-event'].includes(segment.toLowerCase());
+      if (['GET', 'HEAD'].includes(req.method) || (req.method === 'POST' && segment)) {
+        await authorize(req.principal, 'view', collection || !identifier(segment) ? '*' : segment);
+      }
+      next();
+    });
+  }
   router.use(express.json({ limit: '128kb', inflate: false }));
   router.get('/metadata', async (req, res) => {
     const circuitOpen = await resilience.isCircuitOpen(req.principal.tenantId);
@@ -137,6 +149,7 @@ const createFeatureRouter = (spec, deps) => {
     // Bounded streams require periodic reauthentication. The ledger survives cross-replica reconnects.
     const until = Date.now() + 25000;
     do {
+      await authorize?.(req.principal, 'view');
       const { entries } = await repository.listUsageLedger(tenantId, options);
       for (const { seq, event } of entries) {
         const frame = 'id: ' + seq + '\nevent: cloudevent\ndata: ' + JSON.stringify(event) + '\n\n';
@@ -167,7 +180,7 @@ const createFeatureRouter = (spec, deps) => {
     const { tenantId, actorId } = principal;
     const create = method === 'POST';
     const key = req.get('Idempotency-Key');
-    const id = create ? body?.resourceId : req.params.resourceId;
+    let id = create ? body?.resourceId : req.params.resourceId;
     if (!identifier(key) || (id !== undefined && (!identifier(id) ||
       ['metadata', 'ledger', 'stream', 'verify-event'].includes(id.toLowerCase())))) {
       throw invalid();
@@ -181,6 +194,9 @@ const createFeatureRouter = (spec, deps) => {
         throw fault(403, 'FORBIDDEN_ROLE');
       }
       validateBody(body, policy, spec.requiredFields);
+      if (spec.resolveId) {
+        id = spec.resolveId(body, principal);
+      }
     } else {
       const required = method === 'PUT' ? ['expectedVersion', 'status'] : ['expectedVersion'];
       validateSchema(body, required);
@@ -203,7 +219,7 @@ const createFeatureRouter = (spec, deps) => {
     };
     await resilience.assertCircuitClosed(tenantId);
     try {
-      const result = await repository.mutate({ principal, method, id: id || '', key, body, transform });
+      const result = await repository.mutate({ principal, method, id: id || '', key, body, transform, authorize });
       res.status(create ? 201 : 200).json(result);
     } catch (err) {
       if ((err.status || err.statusCode || 500) >= 500) {

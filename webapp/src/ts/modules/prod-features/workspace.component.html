@@ -17,6 +17,7 @@
     </a>
   </nav>
   <ng-container *ngIf="feature && !error">
+    <p *ngIf="feature.slug === 'rebac-isolation'">{{ 'relationships.scope' | translate }}</p>
     <h2>{{ feature.slug.split('-').join(' ') }}</h2>
     <p *ngIf="feature.canCreate && !simpleForm">{{ 'prod.specialized' | translate }}</p>
     <form *ngIf="feature.canCreate && simpleForm" #form="ngForm" (ngSubmit)="form.valid && write()">
@@ -41,6 +42,9 @@
           {{ action.to }}
         </button>
       </ng-container>
+      <p *ngIf="feature.slug === 'rebac-isolation'">
+        <bdi>{{ item.subject }}</bdi> · {{ item.relation }} · <bdi>{{ item.objectType }}/{{ item.objectId }}</bdi>
+      </p>
       <button type="button" *ngIf="feature.canDelete && confirming !== item.resourceId" [disabled]="busy"
         (click)="confirming = item.resourceId">{{ 'prod.remove' | translate }}</button>
       <ng-container *ngIf="feature.canDelete && confirming === item.resourceId">

@@ -99,7 +99,7 @@ class ProdPostgresRepository {
     return restore(row, this.context(tenant, id));
   }
 
-  async mutate({ principal, method, id, body, key, transform }) {
+  async mutate({ principal, method, id, body, key, transform, authorize }) {
     const { tenantId, actorId } = principal;
     const { collection, featureId, eventType } = this.spec;
     const hash = digest(key);
@@ -107,6 +107,9 @@ class ProdPostgresRepository {
     const replayContext = keyContext(this.ring, tenantId, 'replay.' + collection, hash);
     const fingerprint = digest({ actorId, method, id, body, roles: [...principal.roles].sort() });
     return transaction(this.pool, async db => {
+      // Lock the grant until commit. A revoked client must not recover a cached reply either.
+      const permission = { POST: 'create', PUT: 'edit', DELETE: 'remove' }[method];
+      await authorize?.(principal, permission, method === 'POST' ? '*' : id, db);
       const cached = await reserve(db, args, fingerprint, replayContext);
       if (cached) {
         return cached;

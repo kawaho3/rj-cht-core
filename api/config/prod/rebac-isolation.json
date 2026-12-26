@@ -1,0 +1,33 @@
+{
+  "rebac-isolation": {
+    "fields": {
+      "subject": "string",
+      "relation": "string",
+      "objectType": "string",
+      "objectId": "string",
+      "targetTenantId": "string"
+    },
+    "readRoles": [
+      "relationship_admin",
+      "relationship_reviewer"
+    ],
+    "writeRoles": [
+      "relationship_admin"
+    ],
+    "deleteRoles": [
+      "relationship_reviewer"
+    ],
+    "initial": [
+      "active"
+    ],
+    "transitions": [
+      {
+        "from": "active",
+        "to": "revoked",
+        "roles": [
+          "relationship_reviewer"
+        ]
+      }
+    ]
+  }
+}

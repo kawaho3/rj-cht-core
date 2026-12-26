@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, OnDestroy, OnInit } from '@angular/core';
+import { Component, HostListener, OnDestroy, OnInit } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { FormsModule } from '@angular/forms';
@@ -10,6 +10,10 @@ import { SessionService } from '@mm-services/session.service';
 import type { ProdFeatureDescriptor } from './prod-feature-registry';
 
 interface Item {
+  subject?: string;
+  relation?: string;
+  objectType?: string;
+  objectId?: string;
   resourceId: string;
   version: number;
   status: string;
@@ -82,6 +86,21 @@ export class WorkspaceComponent implements OnInit, OnDestroy {
 
   get canRetry() {
     return !!this.pending;
+  }
+
+  @HostListener('window:offline')
+  clearRelationships() {
+    if (this.id !== 'r39-f09') {
+      return;
+    }
+    ++this.generation;
+    this.pending = undefined;
+    this.draft = {};
+    this.items = [];
+    this.confirming = '';
+    this.feature = undefined;
+    this.busy = false;
+    this.error = 'prod.offline';
   }
 
   private async cacheNames(names?: string[]) {

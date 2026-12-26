@@ -39,6 +39,7 @@ const AVAILABLE_TRANSITIONS = [
   'resolve_pending',
   'muting',
   'mark_for_outbound',
+  'visit_payment',
   'create_user_for_contacts'
 ];
 

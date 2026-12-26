@@ -59,6 +59,8 @@ curl --retry 20 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:8080/ap
 
 Open [the local application](http://localhost:8080) and sign in with the CouchDB credentials from `.env`. HTTPS is available on port 8443 using a locally generated certificate. CouchDB uses Nouveau at `nouveau:5987`. The application and databases share a private internal network. SMS gateways, outbound webhooks, and OIDC require explicit configuration and network access.
 
+Visit payments are off by default. See [UPI links for eligible visits](scripts/visit-payments/README.md) to run an isolated test merchant or configure a Razorpay test account.
+
 The standalone stack uses `CERTIFICATE_MODE=SELF_SIGNED`. The upstream `scripts/docker-helper/cht-docker-compose.sh` and `scripts/add-local-ip-certs-to-docker.sh` are for upstream deployment workflows. The standalone stack builds its images and generates its certificate locally.
 
 ### Recall overdue follow-ups

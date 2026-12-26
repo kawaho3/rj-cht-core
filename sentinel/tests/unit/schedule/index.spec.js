@@ -29,6 +29,7 @@ const ALL_SCHEDULED_TASKS = [
   'outbound',
   'purging',
   'archiving',
+  'visitPayments',
   'transitionsDisabledReminder',
   'backgroundCleanup',
 ];

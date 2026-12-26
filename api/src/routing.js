@@ -12,6 +12,7 @@ const path = require('path');
 const auth = require('./auth');
 const prometheusMiddleware = require('prometheus-api-metrics');
 const rateLimiterMiddleware = require('./middleware/rate-limiter');
+const requestBudget = require('./middleware/request-budget');
 const logger = require('@medic/logger');
 const audit = require('@medic/audit');
 const isClientHuman = require('./is-client-human');
@@ -42,6 +43,7 @@ const contact = require('./controllers/contact');
 const person = require('./controllers/person');
 const place = require('./controllers/place');
 const report = require('./controllers/report');
+const visitPayments = require('./controllers/visit-payments');
 const { people, places } = require('@medic/contacts')(config, db, dataContext);
 const upgrade = require('./controllers/upgrade');
 const settings = require('./controllers/settings');
@@ -209,6 +211,7 @@ app.use(
     ':res[content-length] :response-time ms'
   )
 );
+app.use(requestBudget);
 app.use(rateLimiterMiddleware);
 app.use(jsonQueryParser);
 app.use((req, res, next) => {
@@ -310,6 +313,7 @@ app.all('/medic{/{*any}}', (req, res, next) => {
   next();
 });
 
+app.use('/api/v1/visit-payments', visitPayments);
 app.get('/favicon.ico', faviconController.get);
 
 // Authenticate subscription events by signature before forwarding any headers to CouchDB.

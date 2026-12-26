@@ -44,6 +44,7 @@ const tasks = {
   outbound: require('./outbound'),
   purging: require('./purging'),
   archiving: require('./archiving'),
+  visitPayments: require('./visit-payments'),
   transitionsDisabledReminder: require('./transitions-disabled-reminder'),
   backgroundCleanup: require('./background-cleanup')
 };

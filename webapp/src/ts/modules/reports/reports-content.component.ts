@@ -1,3 +1,4 @@
+import { VisitPaymentComponent } from './visit-payment.component';
 import { Component, OnDestroy, OnInit } from '@angular/core';
 import * as _ from 'lodash-es';
 import { Store } from '@ngrx/store';
@@ -49,7 +50,8 @@ import { ReportPdfComponent } from './report-pdf.component';
     StatePipe,
     TitlePipe,
     FormIconPipe,
-    ReportPdfComponent
+    ReportPdfComponent,
+    VisitPaymentComponent
   ]
 })
 export class ReportsContentComponent implements OnInit, OnDestroy {

@@ -1,3 +1,4 @@
+const { waitForTrace } = require('./replication-trace');
 const _ = require('lodash');
 const constants = require('@constants');
 const { DOC_IDS, DOC_TYPES, SENTINEL_METADATA, PREFIXES } = require('@medic/constants');
@@ -1807,6 +1808,7 @@ const collectLogs = (container, ...regex) => {
     return matches;
   };
 
+  collect.until = complete => waitForTrace(proc.stdout, matches, complete);
   collect.cancel = () => {
     clearTimeout(timeout);
     killSpawnedProcess(proc);

@@ -1,3 +1,4 @@
+const { replicationTrace } = require('@utils/replication-trace');
 const utils = require('@utils');
 const waitForDatabase = require('@utils/wait-for-database');
 const constants = require('@constants');
@@ -362,28 +363,38 @@ describe('server', () => {
       });
 
       it('should propagate ID via PouchDb requests', async () => {
-        const collectApiLogs = await utils.collectApiLogs(/replication/);
+        const collectApiLogs = await utils.collectApiLogs(/GET \/api\/v1\/replication\/get-ids/);
         const collectHaproxyLogs = await utils.collectHaproxyLogs(/.*/);
+        try {
+          const reply = await utils.request({ path: '/api/v1/replication/get-ids', ...reqOptions });
+          expect(reply.doc_ids_revs).to.be.an('array').that.is.not.empty;
+          const api = await collectApiLogs.until(lines => lines.some(line => line.includes('REQ: ') &&
+            lines.some(res => res.includes('RES: ') && getReqId(res) === getReqId(line))));
+          const reqID = getReqId(api.find(line => line.includes('REQ: ')) || '');
+          expect(reqID).to.match(/^[0-9a-f]{12}$/);
+          expect(api.filter(line => getReqId(line) === reqID)).to.have.length(2);
 
-        await utils.request({ path: '/api/v1/replication/get-ids', ...reqOptions });
-        await utils.delayPromise(500); // wait for everything to get logged
-
-        const apiLogs = (await collectApiLogs()).filter(log => log.length);
-        const haproxyLogs = (await collectHaproxyLogs()).filter(log => log.length);
-
-        const reqID = getReqId(apiLogs[0]);
-
-        const haproxyRequests = haproxyLogs.filter(entry => getReqId(entry) === reqID);
-        expect(haproxyRequests.length).to.be.at.least(10);
-        expect(haproxyRequests[0]).to.include('_session');
-        const lastRequests = haproxyRequests.slice(-7);
-        expect(lastRequests[0]).to.include('/medic-test/_design/medic/_view/contacts_by_depth');
-        expect(lastRequests[1]).to.include('/medic-test/_design/medic/_nouveau/docs_by_replication_key');
-        expect(lastRequests[2]).to.include('/medic-test-purged-cache/purged-docs-');
-        expect(lastRequests[3]).to.include('/medic-test-purged-role-');
-        expect(lastRequests[4]).to.include('/medic-test-logs/replication-count-');
-        expect(lastRequests[5]).to.include('/medic-test-logs/replication-count-');
-        expect(lastRequests[6]).to.include('/medic-test/_all_docs');
+          const proxy = await collectHaproxyLogs.until(lines => {
+            const requests = replicationTrace(lines, reqID);
+            return requests.length >= 10 && requests.at(-1).includes('/medic-test/_all_docs');
+          });
+          const haproxyRequests = replicationTrace(proxy, reqID);
+          expect(haproxyRequests.length).to.be.at.least(10);
+          expect(haproxyRequests[0]).to.include('_session');
+          const lastRequests = haproxyRequests.slice(-7);
+          expect(lastRequests[0]).to.include('/medic-test/_design/medic/_view/contacts_by_depth');
+          expect(lastRequests[1]).to.include('/medic-test/_design/medic/_nouveau/docs_by_replication_key');
+          expect(lastRequests[2]).to.include('/medic-test-purged-cache/purged-docs-');
+          expect(lastRequests[3]).to.include('/medic-test-purged-role-');
+          expect(lastRequests[4]).to.include('/medic-test-logs/replication-count-');
+          expect(lastRequests[5]).to.include('/medic-test-logs/replication-count-');
+          expect(lastRequests[6]).to.include('/medic-test/_all_docs');
+          expect(lastRequests[4]).to.include(',GET,');
+          expect(lastRequests[5]).to.include(',PUT,');
+        } finally {
+          collectApiLogs.cancel();
+          collectHaproxyLogs.cancel();
+        }
       });
 
       it('should propagate ID via couch requests', async () => {
@@ -483,9 +494,11 @@ describe('server', () => {
 
   describe('api startup', () => {
     it('should start up with broken forms', async () => {
+      // Start a fresh changes feed after the DNS tests have stopped all three CouchDB nodes.
+      await utils.stopApi();
+      await utils.startApi();
       const waitForLogs = await utils.waitForApiLogs(/Failed to update xform/);
-
-      const formName = 'broken';
+      const formName = 'broken-' + require('node:crypto').randomUUID();
       const formDoc = {
         _id: `form:${formName}`,
         title: formName,
@@ -497,11 +510,23 @@ describe('server', () => {
           },
         },
       };
-      await utils.db.put(formDoc); // don't use utils.saveDoc because that actually waits for good forms
-      await waitForLogs.promise;
-
-      await utils.stopApi();
-      await utils.startApi();
-    }); 
+      let receipt;
+      try {
+        // saveDoc waits for successful form generation, which is impossible for this fixture.
+        receipt = await utils.db.put(formDoc);
+        expect(receipt.ok).to.equal(true);
+        await waitForLogs.promise;
+        await utils.stopApi();
+        await utils.startApi();
+        const stored = await utils.db.get(formDoc._id);
+        expect(stored._rev).to.equal(receipt.rev);
+        expect(stored._attachments).to.have.keys(['xml']);
+      } finally {
+        waitForLogs.cancel();
+        if (receipt?.ok) {
+          await utils.db.remove(await utils.db.get(formDoc._id));
+        }
+      }
+    });
   });
 });

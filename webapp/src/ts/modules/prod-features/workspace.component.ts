@@ -1,3 +1,4 @@
+import { VoicePlaybackComponent } from './voice-playback.component';
 import { CommonModule } from '@angular/common';
 import { Component, OnDestroy, OnInit } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
@@ -27,7 +28,7 @@ const base = '/api/v2/prod/';
 
 @Component({
   selector: 'mm-feature-workspace',
-  imports: [CommonModule, FormsModule, RouterLink, TranslatePipe],
+  imports: [VoicePlaybackComponent, CommonModule, FormsModule, RouterLink, TranslatePipe],
   templateUrl: './workspace.component.html',
   styles: [`
     :host { display: block; overflow: auto; padding: 1rem; height: 100%; }
@@ -194,6 +195,10 @@ export class WorkspaceComponent implements OnInit, OnDestroy {
   cancelRetry() {
     this.pending = undefined;
     return this.reload();
+  }
+
+  get canPreview() {
+    return this.feature?.transitions.some(edge => edge.from === 'draft' && edge.to === 'qa_approved');
   }
 
   async retry() {

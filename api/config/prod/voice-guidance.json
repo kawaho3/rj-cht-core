@@ -1,0 +1,49 @@
+{
+  "voice-guidance": {
+    "fields": {
+      "patientId": "string",
+      "languageCode": "string",
+      "guidanceScript": "string",
+      "consent": "boolean"
+    },
+    "readRoles": [
+      "guidance_author",
+      "guidance_reviewer",
+      "guidance_player"
+    ],
+    "writeRoles": [
+      "guidance_author"
+    ],
+    "deleteRoles": [
+      "guidance_reviewer"
+    ],
+    "initial": [
+      "draft"
+    ],
+    "transitions": [
+      {
+        "from": "draft",
+        "to": "qa_approved",
+        "roles": [
+          "guidance_reviewer"
+        ]
+      },
+      {
+        "from": "draft",
+        "to": "revoked",
+        "roles": [
+          "guidance_author",
+          "guidance_reviewer"
+        ]
+      },
+      {
+        "from": "qa_approved",
+        "to": "revoked",
+        "roles": [
+          "guidance_author",
+          "guidance_reviewer"
+        ]
+      }
+    ]
+  }
+}

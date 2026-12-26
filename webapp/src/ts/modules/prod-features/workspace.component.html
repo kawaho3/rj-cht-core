@@ -36,6 +36,9 @@
     <p *ngIf="!items.length && !busy">{{ 'prod.none' | translate }}</p>
     <article *ngFor="let item of items">
       <strong>{{ item.resourceId }}</strong> · {{ item.status }} · v{{ item.version }}
+      <mm-voice-playback *ngIf="feature.slug === 'voice-guidance' &&
+        (item.status === 'qa_approved' || (item.status === 'draft' && canPreview))"
+        [item]="item" [disabled]="busy"></mm-voice-playback>
       <ng-container *ngFor="let action of feature.transitions">
         <button type="button" [disabled]="busy" *ngIf="action.from === item.status" (click)="write(item, action.to)">
           {{ action.to }}

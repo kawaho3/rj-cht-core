@@ -115,6 +115,7 @@ const createFeatureRouter = (spec, deps) => {
     next();
   });
   router.use(express.json({ limit: '128kb', inflate: false }));
+  spec.routes?.(router, repository);
   router.get('/metadata', async (req, res) => {
     const circuitOpen = await resilience.isCircuitOpen(req.principal.tenantId);
     res.json({ ...describe(info, req.principal), collection, eventType, circuitOpen });

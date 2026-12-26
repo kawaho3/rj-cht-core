@@ -20,7 +20,8 @@ const db = require('../../api/src/db');
 const auth = require('../../api/src/auth');
 const { createProdAuthComposition } = require('../../api/src/middleware/prod-auth-composition');
 
-exercise('PostgreSQL and CouchDB lifecycle', async () => {
+const createDatabases = async () => {
+  const url = new URL(postgres);
   const database = new PouchDB(couch.href + 'test-vault-' + unique());
   // Keep DDL and failure injection away from any pre-existing application schema.
   const name = 'test_' + unique().replaceAll('-', '');
@@ -32,7 +33,7 @@ exercise('PostgreSQL and CouchDB lifecycle', async () => {
     await client.end();
     throw err;
   }
-  postgres.searchParams.set('options', '-c search_path=' + name);
+  url.searchParams.set('options', '-c search_path=' + name);
   const cleanup = async () => {
     try {
       await client.query('DROP SCHEMA ' + name + ' CASCADE');
@@ -40,8 +41,11 @@ exercise('PostgreSQL and CouchDB lifecycle', async () => {
       await client.end();
     }
   };
-  return { database, connectionString: postgres.href, cleanup };
-});
+  return { database, connectionString: url.href, cleanup };
+};
+
+exercise('PostgreSQL and CouchDB lifecycle', createDatabases);
+const { exerciseInstalled } = require('./installed-guidance');
 
 describe('CHT session membership on a disposable CouchDB', function() {
   this.timeout(30000);
@@ -49,7 +53,8 @@ describe('CHT session membership on a disposable CouchDB', function() {
   it('resolves a real cookie and immediately denies access after membership changes', async () => {
     const tenant = unique();
     const name = 'synthetic-' + unique();
-    const user = { _id: 'org.couchdb.user:' + name, name, type: 'user', roles: ['chw'],
+    const roles = ['chw', 'guidance_author'];
+    const user = { _id: 'org.couchdb.user:' + name, name, type: 'user', roles,
       facility_id: [tenant], contact_id: unique(), password: unique() };
     const { guard } = createProdAuthComposition({ chtAuth: auth });
     const app = express();
@@ -62,7 +67,7 @@ describe('CHT session membership on a disposable CouchDB', function() {
     let created;
     try {
       created = await db.users.put(user);
-      await db.medic.put({ _id: user._id, type: 'user-settings', name, roles: ['chw'], facility_id: [tenant] });
+      await db.medic.put({ _id: user._id, type: 'user-settings', name, roles, facility_id: [tenant] });
       const login = await fetch(couch.origin + '/_session', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, password: user.password })
@@ -73,10 +78,12 @@ describe('CHT session membership on a disposable CouchDB', function() {
       const session = await read();
       assert.equal(session.status, 200);
       assert.deepEqual(await session.json(), {
-        tenantId: tenant, actorId: name, roles: ['chw'], authMethod: 'couchdb-session'
+        tenantId: tenant, actorId: name, roles, authMethod: 'couchdb-session'
       });
-      const account = await db.users.get(user._id);
-      await db.users.put({ ...account, facility_id: [tenant, unique()] });
+      await exerciseInstalled(createDatabases, auth, cookie, async () => {
+        const account = await db.users.get(user._id);
+        await db.users.put({ ...account, facility_id: [tenant, unique()] });
+      });
       assert.equal((await read()).status, 401);
     } finally {
       server.close();

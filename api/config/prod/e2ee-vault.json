@@ -1,0 +1,34 @@
+{
+  "e2ee-vault": {
+    "fields": {
+      "vaultKeyId": "string",
+      "wrappedKey": "string",
+      "ciphertextB64": "string",
+      "envelopeIv": "string",
+      "envelopeTag": "string",
+      "commitmentSha256": "string"
+    },
+    "readRoles": [
+      "vault_custodian",
+      "vault_supervisor"
+    ],
+    "writeRoles": [
+      "vault_custodian"
+    ],
+    "deleteRoles": [
+      "vault_supervisor"
+    ],
+    "initial": [
+      "sealed"
+    ],
+    "transitions": [
+      {
+        "from": "sealed",
+        "to": "retired",
+        "roles": [
+          "vault_supervisor"
+        ]
+      }
+    ]
+  }
+}

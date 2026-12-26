@@ -5,6 +5,7 @@ import { ActivatedRoute, RouterLink } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { TranslatePipe } from '@ngx-translate/core';
 import { firstValueFrom, Subscription } from 'rxjs';
+import { VaultSession } from './vault-session';
 import { DbService } from '@mm-services/db.service';
 import { SessionService } from '@mm-services/session.service';
 import type { ProdFeatureDescriptor } from './prod-feature-registry';
@@ -54,6 +55,7 @@ export class WorkspaceComponent implements OnInit, OnDestroy {
   confirming = '';
   savedNames: string[] = [];
   cacheError = false;
+  readonly vault = new VaultSession();
 
   constructor(
     private http: HttpClient,
@@ -63,6 +65,8 @@ export class WorkspaceComponent implements OnInit, OnDestroy {
   ) { }
 
   ngOnInit() {
+    window.addEventListener('pagehide', this.vault.clear);
+    window.addEventListener('offline', this.vault.clear);
     this.subscription = this.route.paramMap.subscribe(params => {
       this.id = params.get('featureId') || '';
       this.pending = undefined;
@@ -71,13 +75,20 @@ export class WorkspaceComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy() {
+    window.removeEventListener('pagehide', this.vault.clear);
+    window.removeEventListener('offline', this.vault.clear);
+    this.vault.clear();
     ++this.generation;
     this.subscription?.unsubscribe();
   }
 
   get simpleForm() {
     const allowed = ['number', 'string', 'boolean'];
-    return this.feature && Object.values(this.feature.fields).every(type => allowed.includes(type));
+    return this.feature && !this.isVault && Object.values(this.feature.fields).every(type => allowed.includes(type));
+  }
+
+  get isVault() {
+    return this.feature?.slug === 'e2ee-vault';
   }
 
   get canRetry() {
@@ -104,6 +115,7 @@ export class WorkspaceComponent implements OnInit, OnDestroy {
   }
 
   async reload() {
+    this.vault.clear();
     const generation = ++this.generation;
     this.busy = true;
     this.error = '';
@@ -175,10 +187,22 @@ export class WorkspaceComponent implements OnInit, OnDestroy {
     }
   }
 
+  openVault(item: Item) {
+    return this.vault.open(this.http, item);
+  }
+
+  sealVault() {
+    return this.vault.create(async envelope => {
+      this.draft = { ...envelope };
+      await this.write();
+    });
+  }
+
   async write(item?: Item, status?: string) {
     if (this.busy || !this.feature || this.pending) {
       return;
     }
+    this.vault.clear();
     const url = base + this.feature.slug;
     const key = crypto.randomUUID();
     if (item) {

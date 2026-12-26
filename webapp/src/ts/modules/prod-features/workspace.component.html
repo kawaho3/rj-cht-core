@@ -18,7 +18,21 @@
   </nav>
   <ng-container *ngIf="feature && !error">
     <h2>{{ feature.slug.split('-').join(' ') }}</h2>
-    <p *ngIf="feature.canCreate && !simpleForm">{{ 'prod.specialized' | translate }}</p>
+    <p *ngIf="feature.canCreate && !simpleForm && !isVault">{{ 'prod.specialized' | translate }}</p>
+    <fieldset *ngIf="feature.slug === 'e2ee-vault'" [disabled]="busy || vault.busy">
+      <label>{{ 'vault.key' | translate }}
+        <input type="password" autocomplete="off" maxlength="44" [(ngModel)]="vault.key" (input)="vault.expire()">
+      </label>
+      <label>{{ 'vault.note' | translate }}
+        <textarea autocomplete="off" spellcheck="false" [readOnly]="!feature.canCreate" maxlength="65536"
+          [(ngModel)]="vault.text" (input)="vault.expire()"></textarea>
+      </label>
+      <button type="button" *ngIf="feature.canCreate" [disabled]="!vault.key || !vault.text" (click)="sealVault()">
+        {{ 'vault.seal' | translate }}
+      </button>
+      <button type="button" (click)="vault.clear()">{{ 'prod.cancel' | translate }}</button>
+      <p role="alert" *ngIf="vault.failed">{{ 'vault.failed' | translate }}</p>
+    </fieldset>
     <form *ngIf="feature.canCreate && simpleForm" #form="ngForm" (ngSubmit)="form.valid && write()">
       <label *ngFor="let field of feature.fields | keyvalue">{{ field.key }}
         <select *ngIf="field.value === 'boolean'" [name]="field.key" [(ngModel)]="draft[field.key]"
@@ -47,6 +61,8 @@
         <button type="button" [disabled]="busy" (click)="write(item)">{{ 'prod.confirm' | translate }}</button>
         <button type="button" (click)="confirming = ''">{{ 'prod.cancel' | translate }}</button>
       </ng-container>
+      <button *ngIf="feature.slug === 'e2ee-vault' && item.status === 'sealed'" type="button"
+        [disabled]="busy || vault.busy || !vault.key" (click)="openVault(item)">{{ 'vault.open' | translate }}</button>
     </article>
     <button *ngIf="nextCursor" [disabled]="busy" (click)="more()">{{ 'prod.more' | translate }}</button>
   </ng-container>

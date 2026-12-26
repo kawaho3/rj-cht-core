@@ -32,11 +32,17 @@ openssl genpkey -algorithm Ed25519 -out "$RJ_PHI_CLIENT/test-attestor.key"
 openssl pkey -in "$RJ_PHI_CLIENT/test-attestor.key" -pubout -out "$RJ_PHI_KEYS/r08.pub"
 # Only the two new server mounts belong to the API image's unprivileged user.
 sudo chown -R 1000:1000 "$RJ_PHI_KEYS" "$RJ_PHI_STORE"
+wait_for_archive_api() {
+  curl -fsS --retry 30 --retry-all-errors --retry-delay 2 --max-time 10 \
+    http://127.0.0.1:8080/api/v2/monitoring -H 'Accept: application/json' | jq -e '.version.couchdb' >/dev/null
+}
 compose up -d --build --wait --wait-timeout 420
-curl -fsS --retry 20 --retry-all-errors --retry-delay 2 --max-time 10 \
-  http://127.0.0.1:8080/api/v2/monitoring -H 'Accept: application/json' | jq -e '.version.couchdb' >/dev/null
+wait_for_archive_api
 compose exec -T nginx cat /etc/nginx/private/cert.pem > "$RJ_PHI_CLIENT/https-ca.crt"
 node scripts/phi/verify-instance.js
+compose restart api
+wait_for_archive_api
+node scripts/phi/verify-instance.js --after-restart
 compose exec -T api sh -ec 'cd /var/lib/rj-phi/ci && sha256sum --check --quiet -' < "$RJ_PHI_CLIENT/expected"
 test "$(compose exec -T api find /var/lib/rj-phi/ci -mindepth 1 -maxdepth 1 -printf . | wc -c)" -eq 100
 echo "Verified all 100 stored files with no partial files left."

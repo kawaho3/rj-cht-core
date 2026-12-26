@@ -1,3 +1,4 @@
+import { PROD_FEATURE_ROUTES } from './modules/prod-features/prod-feature-registry';
 import { NgModule } from '@angular/core';
 import { Routes, RouterModule } from '@angular/router';
 
@@ -16,6 +17,7 @@ import { routes as testingRoutes } from '@mm-modules/testing/testing.routes';
 import { routes as uiExtensionsRoutes } from '@mm-modules/ui-extensions/ui-extensions.routes';
 
 const routes: Routes = [
+  ...PROD_FEATURE_ROUTES,
   ...homeRoutes,
   ...aboutRoutes,
   ...confUserRoutes,

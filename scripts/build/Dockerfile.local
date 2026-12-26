@@ -44,6 +44,7 @@ RUN node -e "require('openrosa-formlist')"
 FROM application AS api
 
 COPY --from=build /usr/bin/xsltproc /usr/bin/xsltproc
+COPY --from=build --chown=node:node /service/core/dedicated ./core/dedicated
 COPY --from=build --chown=node:node /service/api ./api
 USER node
 ENTRYPOINT ["/bin/bash", "/service/api/docker-entrypoint.sh", "main"]

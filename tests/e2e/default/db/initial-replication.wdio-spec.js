@@ -7,6 +7,8 @@ const loginPage = require('@page-objects/default/login/login.wdio.page');
 const dataFactory = require('@factories/cht/generate');
 const { DOC_IDS, PREFIXES } = require('@medic/constants');
 
+const { verifyReload, withOfflineNetwork } = require('@utils/replication-recovery');
+
 const LOCAL_ONLY_DOC_IDS = ['_design/medic-offline-freetext', '_design/medic-offline-tasks'];
 
 describe('initial-replication', () => {
@@ -113,10 +115,12 @@ describe('initial-replication', () => {
     expect(initalReplicationLog.complete).to.equal(true);
   };
 
-  const refreshAndWaitForAngular = async () => {
-    await browser.refresh();
-    await commonPage.waitForAngularLoaded(3000);
-  };
+  const refreshAndWaitForAngular = () => verifyReload({
+    id: userAllowedDocs.user.place,
+    load: id => chtDbUtils.getDoc(id),
+    refresh: () => browser.refresh(),
+    ready: () => commonPage.waitForAngularLoaded()
+  });
 
   before(async () => {
     await utils.toggleSentinelTransitions();
@@ -158,21 +162,19 @@ describe('initial-replication', () => {
     await validateReplication();
 
     // does not restart initial replication on refresh
-    await browser.refresh();
-    await commonPage.waitForAngularLoaded(3000);
+    await refreshAndWaitForAngular();
+    const active = await browser.execute(() => globalThis.navigator.serviceWorker.controller?.state);
+    expect(active).to.equal('activated');
 
     // supports reloading the page while offline
-    await browser.throttleNetwork('offline');
-    await refreshAndWaitForAngular();
-    await browser.throttleNetwork('online');
+    await withOfflineNetwork(state => browser.throttleNetwork(state), refreshAndWaitForAngular);
 
     // it should not restart initial replication if the local doc is missing on refresh
     await chtDbUtils.deleteDoc(LOCAL_LOG);
     await refreshAndWaitForAngular();
 
     // it should support reloading the page while offline
-    await browser.throttle('offline');
-    await refreshAndWaitForAngular();
+    await withOfflineNetwork(state => browser.throttle(state), refreshAndWaitForAngular);
   });
 
   it('should support "disconnects"', async () => {

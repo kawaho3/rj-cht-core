@@ -228,10 +228,10 @@ describe('auditing', () => {
 
     it('should only store 10 history entries', async () => {
       const docId = docs.reports[1]._id;
-
+      const revisions = [(await utils.db.get(docId))._rev];
       for (let i = 0; i < 26; i++) {
         const doc = await utils.db.get(docId);
-        await utils.db.put(doc);
+        revisions.push((await utils.db.put(doc)).rev);
       }
 
       const doc = await utils.db.get(docId);
@@ -250,6 +250,9 @@ describe('auditing', () => {
 
       expect(auditDocs.rows[0].doc.history.length).to.equal(revCount % MAX_HISTORY_LIMIT);
       expect(auditDocs.rows[1].doc.history.length).to.equal(MAX_HISTORY_LIMIT);
+      const entries = auditDocs.rows.flatMap(row => row.doc.history);
+      expect(entries.map(entry => entry.rev).sort()).to.deep.equal(revisions.sort());
+      expect(auditDocs.rows.slice(1).every(row => row.doc.history.length === MAX_HISTORY_LIMIT)).to.equal(true);
     });
   });
 });

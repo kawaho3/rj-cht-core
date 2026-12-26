@@ -38,6 +38,7 @@ process
     const configWatcher = require('./src/services/config-watcher');
     await configWatcher.loadTranslations();
     logger.info('Translations loaded successfully');
+    await require('./src/services/prod-foundation').initialize();
   } catch (err) {
     logger.error('Fatal error initialising API');
     logger.error('%o', err);
@@ -105,6 +106,13 @@ process
   } catch (err) {
     logger.error('Error initialising API');
     logger.error('%o', err);
+  }
+
+  try {
+    await require('./src/controllers/dedicated-zone').start();
+  } catch {
+    logger.error('Cannot start dedicated zone. Check its private storage, certificates and configuration.');
+    process.exit(1);
   }
 
   startupLog.complete();

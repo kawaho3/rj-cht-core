@@ -35,18 +35,27 @@ https://docs.communityhealthtoolkit.org/contribute/code/workflow/#commit-message
 - [ ] Backwards compatible: Works with existing data and configuration or includes a migration. Any breaking changes documented in the release notes.
 - [ ] AI disclosure: Please disclose use of AI per [the guidelines](https://docs.communityhealthtoolkit.org/community/contributing/ai-guidelines/).
 
-## Regression evidence
+## Summary
+
+<!-- Describe the tested scenario, the expected behavior and any remaining blockers. -->
+
+## Commands & Results
 
 Follow the [mandatory guide](https://github.com/kawaho3/rj-cht-core/issues/28). Replace every blank below. Use the full 40-character head SHA. Include one or more exact commands, counts, and a failure observed before the fix. A blocked requirement means the PR stays open.
 
 Tested commit:
 Verification command:
 Observed result:
+
+## Negative-Case / Before-Fix Proof
+
 Failure reproduced:
 Rollout and rollback:
 Unverified items:
 
 <!-- Give a reason for each inapplicable case, identify the owner of outstanding work and use only redacted results. -->
+
+## Acceptance Evidence
 
 | Acceptance criterion or prior defect | Test or command | Expected result | Actual result and count |
 | --- | --- | --- | --- |
@@ -55,6 +64,10 @@ Unverified items:
 | Retry, interruption or recovery | | | |
 
 <!-- Show the failure before the fix. Explain non-applicable rows. Name the owner and remaining steps for any blocked or manual check. Include migration and rollback instructions where relevant. -->
+
+## Mandatory Checklist
+
+<!-- Include persistence and migration, domain validation, authenticated routes and mounted UI evidence as applicable. -->
 
 - [ ] I ran `npm run check:pr`, lint, translation checks, the applicable regression suites and the production build. I recorded any gaps above.
 - [ ] I tested the affected permissions, duplicate requests, session changes and offline data where applicable. I restored mocks and kept coverage thresholds intact.

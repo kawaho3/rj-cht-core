@@ -79,6 +79,27 @@ describe('Privacy Policy service', () => {
       });
     });
 
+    it('preserves localized policy text and safe links without author styling or hidden content', async () => {
+      const html = '<h2 lang="hi">गोपनीयता</h2><p>One &amp; two</p>' +
+        '<a href="/help" style="color:blue">Read</a><style>discard this</style><textarea>hidden data</textarea>';
+      sinon.stub(db.medic, 'get').resolves({
+        privacy_policies: { hi: 'hi.html' },
+        _attachments: { 'hi.html': { data: Buffer.from(html).toString('base64') } }
+      });
+      const policy = await service.get('hi');
+      chai.expect(policy).to.equal('<h2>गोपनीयता</h2><p>One &amp; two</p><a href="/help">Read</a>');
+    });
+
+    it('sanitizes a fallback policy even if the requested language is absent', async () => {
+      const html = '<b>Terms</b><iframe src="/other"></iframe>' +
+        '<a href="https://example.test/privacy">More</a>';
+      sinon.stub(db.medic, 'get').resolves({
+        privacy_policies: { en: 'terms.html' },
+        _attachments: { 'terms.html': { data: Buffer.from(html).toString('base64') } }
+      });
+      chai.expect(await service.get('fr')).to.equal('<b>Terms</b><a href="https://example.test/privacy">More</a>');
+    });
+
     it('sanitizes html fragment', () => {
       sinon.stub(db.medic, 'get').resolves(doc);
       return service.get('ne').then(response => {
